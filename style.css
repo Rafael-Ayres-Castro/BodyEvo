@@ -150,9 +150,13 @@
   --base-segura: max(30px, calc(env(safe-area-inset-bottom) + 12px));
 
   /* Movimento */
-  --lt-altura: 184px;                /* linha do tempo: altura de cada dia */
-  --lt-trilho-y: 72px;               /* e a altura do trilho */
-  --col-hora: 52px;                  /* coluna do horário nas refeições */
+  /* Linha do tempo (a escala de 1 h = 64 px e a largura do cartão ficam também em app.js) */
+  --lt-altura: 384px;
+  --lt-trilho-y: 30px;               /* trilho acima do eixo de horas */
+  --lt-cartao: 112px;
+  --lt-cartao-a: 84px;
+  --lt-folga: 16px;                  /* haste até a primeira faixa */
+  --lt-passo: 92px;                  /* uma faixa de cartões: altura + espaço */
   --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
   --ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
   --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
@@ -648,15 +652,6 @@ body.com-sheet #palco { transform: translateY(12px) scale(0.92); border-radius: 
 .secao-titulo { display: flex; align-items: baseline; justify-content: space-between; margin: 10px 4px 0; }
 .h2-20 { font-size: 20px; font-weight: 750; letter-spacing: -0.02em; }
 
-/* Horário ao lado de cada refeição: claro = sugerido, forte = registrado */
-.refeicoes { display: flex; flex-direction: column; gap: 8px; }
-.ref-linha { display: flex; align-items: stretch; gap: 10px; }
-.ref-linha > .refeicao { flex: 1; min-width: 0; }
-.ref-tempo { width: var(--col-hora); flex: none; display: flex; flex-direction: column; align-items: flex-end; justify-content: center; gap: 1px; }
-.rt-hora { font-size: 17px; font-weight: 600; letter-spacing: -0.01em; color: var(--icone-suave); }
-.rt-legenda { font-size: 11px; font-weight: 650; color: var(--icone-suave); letter-spacing: 0.01em; }
-.ref-tempo.is-real .rt-hora { color: var(--texto); font-weight: 800; }
-.ref-tempo.is-real .rt-legenda { color: var(--ok); }
 
 /* Linha do tempo: rola para os lados pelos dias (1 h = 46 px, em app.js) */
 .linha-tempo { background: var(--cartao); border-radius: var(--r-22); box-shadow: var(--sombra-leve); padding-bottom: 10px; overflow: hidden; }
@@ -669,31 +664,50 @@ body.com-sheet #palco { transform: translateY(12px) scale(0.92); border-radius: 
 .lt-rolagem::-webkit-scrollbar { display: none; }
 .lt-faixa { display: flex; }
 .lt-dia { position: relative; flex: none; height: var(--lt-altura); box-shadow: inset 1px 0 0 var(--linha); }
-.lt-dia-rot { position: sticky; left: 0; width: max-content; display: flex; align-items: baseline; gap: 6px; padding: 12px 18px 0; }
-.lt-dia-nome { font-size: 14px; font-weight: 750; color: var(--texto-2); }
-.lt-dia-info { font-size: 12px; font-weight: 600; color: var(--icone-suave); }
+.lt-dia-rot { position: sticky; left: 0; z-index: 2; width: max-content; display: flex; flex-direction: column; gap: 2px; padding: 12px 18px 0; }
+.lt-dia-l1 { display: flex; align-items: baseline; gap: 8px; }
+.lt-dia-nome { font-size: 15px; font-weight: 750; color: var(--texto-2); }
 .lt-dia.is-sel .lt-dia-nome { color: var(--violeta-texto); }
-.lt-trilho { position: absolute; left: 0; right: 0; top: var(--lt-trilho-y); height: 4px; background: var(--segmento); }
+.lt-dia-kcal { font-size: 15px; font-weight: 800; letter-spacing: -0.01em; }
+.lt-dia-kcal small { font-size: 12px; font-weight: 600; color: var(--texto-2); }
+.lt-dia-l2 { display: flex; gap: 10px; font-size: 12px; font-weight: 700; color: var(--texto-2); letter-spacing: 0.01em; }
+
+/* Trilho e eixo de horas, embaixo */
+.lt-trilho { position: absolute; left: 0; right: 0; bottom: var(--lt-trilho-y); height: 4px; background: var(--segmento); }
 .lt-feito { position: absolute; inset: 0; background: var(--violeta-ponto); transform-origin: left center; }
-.lt-agora { position: absolute; top: -10px; width: 2px; height: 24px; margin-left: -1px; border-radius: 1px; background: var(--violeta); }
-.lt-agora-txt { position: absolute; bottom: calc(100% + 3px); left: 50%; transform: translateX(-50%); font-size: 11px; font-weight: 750; color: var(--violeta-texto); }
-.lt-pontos { position: absolute; left: 0; right: 0; top: calc(var(--lt-trilho-y) + 2px); height: 0; list-style: none; margin: 0; padding: 0; }
-.lt-ponto { position: absolute; top: 0; width: 0; height: 0; }
-.lt-alvo { position: absolute; left: -18px; top: -18px; width: 36px; height: 36px; border-radius: 18px; display: flex; align-items: center; justify-content: center; }
-.lt-bola { display: inline-block; width: 14px; height: 14px; border-radius: 7px; flex: none;
+.lt-agora { position: absolute; bottom: 0; width: 2px; height: calc(var(--lt-altura) - var(--lt-trilho-y) - 56px); margin-left: -1px;
+  border-radius: 1px; background: linear-gradient(to top, var(--violeta), var(--violeta-borda)); }
+.lt-agora-txt { position: absolute; bottom: calc(100% + 2px); left: 50%; transform: translateX(-50%); font-size: 11px; font-weight: 750; color: var(--violeta-texto); }
+.lt-eixo { position: absolute; left: 0; right: 0; bottom: 0; height: var(--lt-trilho-y); }
+.lt-marca { position: absolute; bottom: 6px; transform: translateX(-50%); font-size: 11px; font-weight: 650; color: var(--icone-suave); }
+.lt-marca::before { content: ""; position: absolute; left: 50%; top: -9px; width: 1px; height: 5px; background: var(--tracejado); }
+
+/* Refeições: haste do horário até o cartão; cartões que se cruzam sobem de faixa */
+.lt-itens { position: absolute; inset: 0; list-style: none; margin: 0; padding: 0; }
+.lt-item { position: absolute; inset: 0; pointer-events: none; }
+.lt-haste { position: absolute; left: calc(var(--x) - 1px); bottom: calc(var(--lt-trilho-y) + 4px); width: 2px;
+  height: calc(var(--lt-folga) + var(--faixa) * var(--lt-passo)); background: var(--tracejado); opacity: 0.6; }
+.lt-bola { position: absolute; left: calc(var(--x) - 6px); bottom: calc(var(--lt-trilho-y) - 4px); width: 12px; height: 12px; border-radius: 6px;
   background: var(--cartao); box-shadow: inset 0 0 0 2px var(--tracejado), 0 0 0 3px var(--cartao); }
-.is-real .lt-bola, .lt-bola.is-real { background: var(--violeta); box-shadow: 0 0 0 3px var(--cartao); }
-.lt-rotulo { position: absolute; top: 16px; left: 0; transform: translateX(-50%); display: flex; flex-direction: column; align-items: center; white-space: nowrap; }
-.is-baixo .lt-rotulo { top: 52px; }
-.lt-hora { font-size: 13px; font-weight: 600; color: var(--icone-suave); }
-.lt-nome { font-size: 11px; font-weight: 600; color: var(--icone-suave); }
-.is-real .lt-hora { color: var(--texto); font-weight: 800; }
-.is-real .lt-nome { color: var(--texto-2); }
-.lt-marca { position: absolute; bottom: 6px; transform: translateX(-50%); font-size: 11px; font-weight: 600; color: var(--icone-suave); opacity: 0.7; }
-.lt-pe { display: flex; justify-content: center; padding: 2px 16px 0; font-size: 11px; font-weight: 650; color: var(--icone-suave); }
-.lt-legenda { display: inline-flex; align-items: center; gap: 5px; }
-.lt-legenda .lt-bola { width: 8px; height: 8px; border-radius: 4px; box-shadow: inset 0 0 0 1.5px var(--tracejado); }
-.lt-legenda .lt-bola.is-real { margin-left: 8px; box-shadow: none; }
+.is-real .lt-bola { background: var(--violeta); box-shadow: 0 0 0 3px var(--cartao); }
+.is-real .lt-haste { background: var(--violeta-ponto); opacity: 1; }
+.lt-cartao {
+  position: absolute; left: var(--esq); bottom: calc(var(--lt-trilho-y) + 4px + var(--lt-folga) + var(--faixa) * var(--lt-passo));
+  width: var(--lt-cartao); height: var(--lt-cartao-a); padding: 9px 10px; border-radius: var(--r-16); pointer-events: auto;
+  display: flex; flex-direction: column; justify-content: space-between; text-align: left;
+  border: 1.5px dashed var(--tracejado); background: var(--cartao);
+}
+.is-real .lt-cartao { border: 0; background: var(--cartao); box-shadow: var(--sombra-item), 0 0 0 1px var(--linha); }
+.is-agora .lt-cartao { border-color: var(--violeta); }
+.ltc-topo { display: flex; align-items: center; justify-content: space-between; gap: 4px; min-width: 0; }
+.ltc-nome { font-size: 12px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.ltc-hora { font-size: 12px; font-weight: 800; flex: none; }
+.ltc-kcal { font-size: 20px; line-height: 1; font-weight: 800; letter-spacing: -0.02em; }
+.ltc-kcal small { font-size: 11px; font-weight: 650; color: var(--texto-2); letter-spacing: 0; }
+.ltc-macros { display: flex; gap: 6px; font-size: 11px; font-weight: 750; }
+.ltc-sug { font-size: 12px; font-weight: 600; color: var(--icone-suave); }
+.ltc-add { display: inline-flex; align-items: center; gap: 3px; font-size: 12px; font-weight: 700; color: var(--violeta-texto); }
+.lt-cartao .tag-agora { height: 18px; padding: 0 6px; font-size: 10px; flex: none; }
 
 /* Energia do dia: deslizar para os lados troca o dia (o gesto é tratado em app.js) */
 .cartao-energia { touch-action: pan-y; will-change: transform; }

@@ -1186,36 +1186,6 @@ function renderHoje() {
   const alerta = pedirManual ? `<div class="dica alerta">${ic(P.raio, 18)}<span>O Garmin não sincronizou hoje. Informe o gasto do dia.</span>
     <button type="button" class="btn-mini press" data-acao="abrir-peso" data-manual="1">Informar</button></div>` : '';
 
-  // Refeições: o horário cadastrado é só sugestão; o real é o do primeiro item salvo.
-  const lista = refeicoesDoDia(data);
-  const agora = ehHoje ? refeicaoAgora(lista) : null;
-  const refeicoes = lista.map((m) => {
-    const itens = itensDaRefeicao(data, m.id);
-    const ehAgora = agora && m.id === agora.id;
-    const real = horaReal(itens);
-    const hora = real || m.default_time;
-    const tempo = `<div class="ref-tempo${real ? ' is-real' : ''}" aria-hidden="true">
-        <span class="rt-hora num">${hora || '—'}</span><span class="rt-legenda">${real ? 'registrado' : hora ? 'sugerido' : ''}</span></div>`;
-    const quando = real ? `registrada às ${real}` : hora ? `horário sugerido ${hora}` : '';
-    const tag = ehAgora ? '<span class="tag-agora">agora</span>' : '';
-    const art = artigo(m.name);
-    if (!itens.length) {
-      return `<div class="ref-linha">${tempo}<div class="refeicao vazia${ehAgora ? ' is-agora' : ''}">
-        <div class="ref-vazia-texto"><span class="ref-linha1"><span class="ref-nome">${esc(m.name)}</span>${tag}</span></div>
-        <button type="button" class="btn-adicionar press hit" data-acao="abrir-add" data-meal="${m.id}" aria-label="Adicionar alimento ${art} ${esc(minuscula(m.name))}${quando ? ', ' + quando : ''}">${ic(P.mais, 16, 2.4)}Adicionar</button></div></div>`;
-    }
-    const t = R.somarItens(itens);
-    const nomes = [...new Set(itens.map((e) => e.food_name || 'Alimento'))].map((n, i) => (i ? minuscula(n) : n)).join(', ');
-    return `<div class="ref-linha">${tempo}<div class="refeicao${ehAgora ? ' is-agora' : ''}">
-      <button type="button" class="ref-corpo press" data-acao="abrir-refeicao" data-meal="${m.id}" aria-label="${esc(m.name)}, ${quando}, ${fmt.int(t.kcal)} kcal">
-        <span class="ref-linha1"><span class="ref-nome">${esc(m.name)}</span>${tag}<span class="ref-kcal num">${fmt.int(t.kcal)} <small>kcal</small></span></span>
-        <span class="ref-itens reticencias">${esc(nomes)}</span>
-        <span class="ref-macros num"><span class="t-prot">P ${fmt.int(t.p)}</span><span class="t-carb">C ${fmt.int(t.c)}</span><span class="t-gord">G ${fmt.int(t.g)}</span></span>
-      </button>
-      <button type="button" class="ref-mais press" data-acao="abrir-add" data-meal="${m.id}" aria-label="Adicionar alimento ${art} ${esc(minuscula(m.name))}"><span>${ic(P.mais, 18, 2.2)}</span></button>
-    </div></div>`;
-  }).join('');
-
   // Peso
   const peso = d.pesos[data];
   const ant = R.pesoAnterior(d.pesos, data);
@@ -1303,7 +1273,6 @@ function renderHoje() {
     <div class="secao-titulo"><h2 class="h2-20">Refeições</h2>
       <button type="button" class="link hit" data-acao="ir" data-tela="alimentos">Meus alimentos</button></div>
     <div class="lt-slot"></div>
-    <div class="refeicoes">${refeicoes}</div>
     <button type="button" class="btn-fantasma press" data-acao="aba" data-aba="ajustes">${ic(P.mais, 18, 2)}Refeição extra ou editar refeições</button>
 
     <button type="button" class="cartao-linha press mt4" data-acao="abrir-peso">
@@ -1335,10 +1304,12 @@ function horaReal(itens) {
    Cada dia ocupa a faixa das 4h às 24h. Vazado = horário sugerido (só hoje);
    cheio = horário real. Rolar até outro dia escolhe esse dia na tela. */
 
-const LT_PX_HORA = 46;            // escala: 1 hora = 46 px
+const LT_PX_HORA = 64;            // escala: 1 hora = 64 px
 const LT_INICIO = 4 * 60;         // o dia começa às 4h na linha
 const LT_DIA_PX = ((24 * 60 - LT_INICIO) / 60) * LT_PX_HORA;
 const LT_DIAS = 30;               // quantos dias para trás dá para rolar
+const LT_CARTAO = 112;            // largura do cartão de cada refeição (px)
+const LT_FAIXAS = 3;              // cartões que se cruzam sobem em até 3 faixas
 const lt = { programado: false, timer: 0 };
 
 function ltDias(hoje) {
@@ -1351,39 +1322,65 @@ function ltDias(hoje) {
 
 const ltX = (min) => (Math.max(LT_INICIO, Math.min(24 * 60, min)) - LT_INICIO) / 60 * LT_PX_HORA;
 
+/**
+ * Um dia da linha do tempo. Refeição com alimentos: cartão cheio no horário real, com kcal e
+ * macros (o sugerido some). Sem alimentos: só hoje, cartão tracejado no horário sugerido.
+ * Tocar em qualquer cartão abre a refeição para editar ou adicionar.
+ */
 function ltDiaHTML(iso, hoje, sel) {
   const ehHoje = iso === hoje;
+  const agoraRef = ehHoje ? refeicaoAgora(refeicoesDoDia(iso)) : null;
   const pontos = refeicoesDoDia(iso).map((m) => {
     const itens = itensDaRefeicao(iso, m.id);
     const real = horaReal(itens);
     const hora = real || (ehHoje ? m.default_time : null);
-    return hora ? { m, hora, real: !!real, x: ltX(R.minutos(hora)), kcal: itens.length ? R.somarItens(itens).kcal : 0 } : null;
+    if (!hora) return null;
+    return { m, hora, real: !!real, x: ltX(R.minutos(hora)), t: itens.length ? R.somarItens(itens) : null, agora: agoraRef && agoraRef.id === m.id && !real };
   }).filter(Boolean).sort((a, b) => a.x - b.x);
-  const ultimo = [-999, -999];
-  const marcas = pontos.map((p) => {
-    const linha = p.x - ultimo[0] >= 62 ? 0 : 1;   // um rótulo tem ~56 px
-    ultimo[linha] = p.x;
-    const rotulo = `${esc(p.m.name)}: ${p.real ? `registrada às ${p.hora}, ${fmt.int(p.kcal)} kcal` : `sugerida para ${p.hora}`}`;
-    return `<li class="lt-ponto${p.real ? ' is-real' : ''}${linha ? ' is-baixo' : ''}" style="left:${p.x.toFixed(1)}px">
-      <button type="button" class="lt-alvo press" data-acao="${p.real ? 'abrir-refeicao' : 'abrir-add'}" data-meal="${p.m.id}" data-data="${iso}" aria-label="${rotulo}"><span class="lt-bola"></span></button>
-      <span class="lt-rotulo" aria-hidden="true"><span class="lt-hora num">${p.hora}</span><span class="lt-nome">${esc(curto(p.m.name))}</span></span></li>`;
+
+  // Faixas: cada cartão vai para a primeira faixa livre a partir de baixo.
+  const fimFaixa = Array(LT_FAIXAS).fill(-Infinity);
+  const cartoes = pontos.map((p) => {
+    const esq = Math.min(p.x - 10, LT_DIA_PX - LT_CARTAO - 6);
+    let f = fimFaixa.findIndex((fim) => fim + 6 <= esq);
+    if (f < 0) f = fimFaixa.indexOf(Math.min(...fimFaixa));
+    fimFaixa[f] = esq + LT_CARTAO;
+    const nome = esc(p.m.name);
+    const corpo = p.real
+      ? `<span class="ltc-topo"><span class="ltc-nome">${nome}</span><span class="ltc-hora num">${p.hora}</span></span>
+         <span class="ltc-kcal num">${fmt.int(p.t.kcal)}<small> kcal</small></span>
+         <span class="ltc-macros num"><span class="t-prot">P ${fmt.int(p.t.p)}</span><span class="t-carb">C ${fmt.int(p.t.c)}</span><span class="t-gord">G ${fmt.int(p.t.g)}</span></span>`
+      : `<span class="ltc-topo"><span class="ltc-nome">${nome}</span>${p.agora ? '<span class="tag-agora">agora</span>' : ''}</span>
+         <span class="ltc-sug num">sugerido ${p.hora}</span>
+         <span class="ltc-add">${ic(P.mais, 13, 2.6)}Adicionar</span>`;
+    const rotulo = p.real
+      ? `${nome}, registrada às ${p.hora}: ${fmt.int(p.t.kcal)} kcal, proteína ${fmt.int(p.t.p)} g, carboidrato ${fmt.int(p.t.c)} g, gordura ${fmt.int(p.t.g)} g. Abrir para editar.`
+      : `${nome}, horário sugerido ${p.hora}. Abrir para adicionar alimentos.`;
+    return `<li class="lt-item${p.real ? ' is-real' : ''}${p.agora ? ' is-agora' : ''}" style="--x:${p.x.toFixed(1)}px;--esq:${esq.toFixed(1)}px;--faixa:${f}">
+      <span class="lt-haste" aria-hidden="true"></span><span class="lt-bola" aria-hidden="true"></span>
+      <button type="button" class="lt-cartao press" data-acao="abrir-refeicao" data-meal="${p.m.id}" data-data="${iso}" aria-label="${rotulo}">${corpo}</button></li>`;
   }).join('');
-  const marcasHora = [6, 9, 12, 15, 18, 21].map((h) => `<span class="lt-marca num" style="left:${ltX(h * 60)}px">${h}h</span>`).join('');
+
+  let horas = '';
+  for (let h = LT_INICIO / 60; h <= 23; h++) horas += `<span class="lt-marca num" style="left:${ltX(h * 60)}px">${h}h</span>`;
   let agora = '';
   if (ehHoje) {
     const x = ltX(R.minutos(R.horaSP()));
     agora = `<span class="lt-feito" style="transform:scaleX(${(x / LT_DIA_PX).toFixed(4)})"></span>
       <span class="lt-agora" style="left:${x.toFixed(1)}px"><span class="lt-agora-txt">agora</span></span>`;
   }
-  const tot = totaisDo(iso).kcal;
+  const tot = totaisDo(iso);
   const peso = derivados().pesos[iso];
   const p = partesData(iso);
-  const info = [tot ? `${fmt.int(tot)} kcal` : '', peso !== undefined ? `${fmt.d1(peso)} kg` : ''].filter(Boolean).join(' · ');
   return `<section class="lt-dia${iso === sel ? ' is-sel' : ''}" data-dia="${iso}" style="width:${LT_DIA_PX}px" aria-label="${dataLonga(iso)}">
-    <header class="lt-dia-rot"><span class="lt-dia-nome">${ehHoje ? 'Hoje' : `${DIAS_CURTOS[p.dow]}, ${diaMes(iso)}`}</span>${info ? `<span class="lt-dia-info num">${info}</span>` : ''}</header>
+    <header class="lt-dia-rot">
+      <span class="lt-dia-l1"><span class="lt-dia-nome">${ehHoje ? 'Hoje' : `${DIAS_CURTOS[p.dow]}, ${diaMes(iso)}`}</span>
+        <span class="lt-dia-kcal num">${fmt.int(tot.kcal)} <small>/ ${fmt.int(metaKcalEm(iso))} kcal</small></span></span>
+      <span class="lt-dia-l2 num"><span class="t-prot">P ${fmt.int(tot.p)}</span><span class="t-carb">C ${fmt.int(tot.c)}</span><span class="t-gord">G ${fmt.int(tot.g)}</span>${peso !== undefined ? `<span>${fmt.d1(peso)} kg</span>` : ''}</span>
+    </header>
+    <ol class="lt-itens">${cartoes}</ol>
     <div class="lt-trilho">${agora}</div>
-    ${marcasHora}
-    <ol class="lt-pontos">${marcas}</ol>
+    <div class="lt-eixo" aria-hidden="true">${horas}</div>
   </section>`;
 }
 
@@ -1406,7 +1403,6 @@ function montarLinhaDoTempo(el, rolagemAntes) {
   const dias = ltDias(hoje);
   slot.outerHTML = `<section class="linha-tempo" aria-label="Linha do tempo das refeições. Role para os lados para ver outros dias.">
     <div class="lt-rolagem"><div class="lt-faixa" style="width:${dias.length * LT_DIA_PX}px">${dias.map((d) => ltDiaHTML(d, hoje, estado.data)).join('')}</div></div>
-    <div class="lt-pe" aria-hidden="true"><span class="lt-legenda"><span class="lt-bola"></span>sugerido<span class="lt-bola is-real"></span>registrado</span></div>
   </section>`;
   const rol = $('.lt-rolagem', el);
   const largura = rol.clientWidth || Math.min(window.innerWidth, 480) - 32;
