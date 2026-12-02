@@ -5,8 +5,8 @@
 - `apple-touch-icon.png` (180), `icon-192.png`, `icon-512.png`: símbolo sobre fundo branco opaco (o iPhone arredonda sozinho e não aceita transparência).
 - `icon-maskable-512.png`: o mesmo desenho reduzido para a zona segura do Android.
 - `icon.svg` (favicon): o mesmo símbolo num quadrado branco arredondado.
-- Fontes em `g-diagonal/` (`g-diagonal-app-icon.svg`, `g-diagonal-maskable.svg`, `g-diagonal-simbolo.svg`, PNG 1024). Cores: verde `#22A565`, laranja `#FF5A1F`.
-- Os arquivos levam `?v=2` em `index.html`, `manifest.json` e `sw.js` para o iOS não reaproveitar o ícone antigo. Ao trocar de novo, suba o número.
+- Fontes em `g-diagonal/` (`g-diagonal-app-icon.svg`, `g-diagonal-maskable.svg`, `g-diagonal-simbolo.svg`, PNG 1024). Cores: verde `#22A861`, laranja `#FF5A1F`.
+- Os arquivos levam `?v=3` em `index.html`, `manifest.json` e `sw.js` para o iOS não reaproveitar o ícone antigo. Ao trocar de novo, suba o número.
 
 Os conceitos anteriores (A, B, C) ficam abaixo só como histórico.
 
