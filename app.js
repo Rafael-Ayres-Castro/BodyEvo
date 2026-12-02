@@ -699,6 +699,10 @@ const P = {
   info: '<circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/>',
   gota: '<path d="M12 3.5c3 3.6 5.5 6.6 5.5 10a5.5 5.5 0 0 1-11 0c0-3.4 2.5-6.4 5.5-10z"/>',
   relogio: '<circle cx="12" cy="12" r="6"/><path d="M9 3.5h6M9 20.5h6M12 9.5V12l1.5 1.5"/>',
+  // Macros: ovo (proteína), trigo (carboidrato), gota (gordura)
+  prot: '<path d="M12 3.5c3.3 0 6 4.8 6 9.2a6 6 0 0 1-12 0c0-4.4 2.7-9.2 6-9.2z"/>',
+  carb: '<path d="M12 21V9"/><path d="M12 13c-2.4 0-3.8-1.5-3.8-3.8 2.4 0 3.8 1.5 3.8 3.8zM12 13c2.4 0 3.8-1.5 3.8-3.8-2.4 0-3.8 1.5-3.8 3.8zM12 17.5c-2.4 0-3.8-1.5-3.8-3.8 2.4 0 3.8 1.5 3.8 3.8zM12 17.5c2.4 0 3.8-1.5 3.8-3.8-2.4 0-3.8 1.5-3.8 3.8zM12 9c-.9-1.6-.9-3.4 0-5.5.9 2.1.9 3.9 0 5.5z"/>',
+  gord: '<path d="M12 3.5c3 3.7 5.5 6.9 5.5 10a5.5 5.5 0 0 1-11 0c0-3.1 2.5-6.3 5.5-10z"/>',
   importar: '<path d="M12 15V4M7 9l5-5 5 5M5 20h14"/>',
   exportar: '<path d="M12 4v11M7 10l5 5 5-5M5 20h14"/>',
   lixo: '<path d="M5 7h14M10 7V5h4v2M7 7l1 12h8l1-12"/>',
@@ -1362,8 +1366,9 @@ function ltDiaHTML(iso, hoje, sel) {
     const corpo = p.real
       ? `<span class="ltc-topo"><span class="ltc-nome">${nome}</span></span>
          <span class="ltc-kcal num">${fmt.int(p.t.kcal)}<small> kcal</small></span>
-         <span class="ltc-macros num"><span class="t-prot">P ${fmt.int(p.t.p)}</span><span class="t-carb">C ${fmt.int(p.t.c)}</span><span class="t-gord">G ${fmt.int(p.t.g)}</span></span>`
+         <span class="ltc-macros num">${macrosIcHTML(p.t, { int: true, g: false, tam: 11 })}</span>`
       : `<span class="ltc-topo"><span class="ltc-nome">${nome}</span>${p.agora ? '<span class="tag-agora">agora</span>' : ''}</span>
+         <span class="ltc-sug num">${ic(P.relogio, 13, 2.2)}sugerido ${p.hora}</span>
          <span class="ltc-add">${ic(P.mais, 14, 2.6)}Adicionar</span>`;
     const rotulo = p.real
       ? `${nome}, às ${p.hora}: ${fmt.int(p.t.kcal)} kcal, proteína ${fmt.int(p.t.p)} g, carboidrato ${fmt.int(p.t.c)} g, gordura ${fmt.int(p.t.g)} g. Toque para editar; segure para mudar o horário ou apagar.`
@@ -1391,7 +1396,7 @@ function ltDiaHTML(iso, hoje, sel) {
     <header class="lt-dia-rot">
       <span class="lt-dia-l1"><span class="lt-dia-nome">${ehHoje ? 'Hoje' : `${DIAS_CURTOS[p.dow]}, ${diaMes(iso)}`}</span>
         <span class="lt-dia-kcal num">${fmt.int(tot.kcal)} <small>/ ${fmt.int(metaKcalEm(iso))} kcal</small></span></span>
-      <span class="lt-dia-l2 num"><span class="t-prot">P ${fmt.int(tot.p)}</span><span class="t-carb">C ${fmt.int(tot.c)}</span><span class="t-gord">G ${fmt.int(tot.g)}</span>${peso !== undefined ? `<span>${fmt.d1(peso)} kg</span>` : ''}</span>
+      <span class="lt-dia-l2 num">${macrosIcHTML(tot, { int: true })}${peso !== undefined ? `<span>${fmt.d1(peso)} kg</span>` : ''}</span>
     </header>
     ${svg}
     <ol class="lt-itens">${cartoes}</ol>
@@ -1418,6 +1423,7 @@ function montarLinhaDoTempo(el, rolagemAntes) {
   const hoje = R.hojeSP();
   const dias = ltDias(hoje);
   slot.outerHTML = `<section class="linha-tempo" aria-label="Linha do tempo das refeições. Role para os lados para ver outros dias.">
+    <button type="button" class="lt-voltar press" data-acao="lt-agora" aria-label="Voltar para agora">${ic(P.relogio, 14, 2.3)}Agora</button>
     <div class="lt-rolagem"><div class="lt-faixa" style="width:${dias.length * LT_DIA_PX}px">${dias.map((d) => ltDiaHTML(d, hoje, estado.data)).join('')}</div></div>
   </section>`;
   const rol = $('.lt-rolagem', el);
@@ -1432,7 +1438,16 @@ function montarLinhaDoTempo(el, rolagemAntes) {
     }
   }
   estado.ltSeguir = false;
+  // "Agora" aparece quando a linha está longe do horário atual (ou noutro dia).
+  const voltar = $('.lt-voltar', el);
+  const xAgora = ltCentroDe(hoje, hoje, dias);
+  const mostrarVoltar = () => {
+    const longe = estado.data !== hoje || Math.abs(rol.scrollLeft + rol.clientWidth / 2 - xAgora) > rol.clientWidth * 0.4;
+    voltar.classList.toggle('is-visivel', longe);
+  };
+  mostrarVoltar();
   rol.addEventListener('scroll', () => {
+    mostrarVoltar();
     clearTimeout(lt.timer);
     lt.timer = setTimeout(() => {
       if (lt.programado) { lt.programado = false; return; }
@@ -1761,12 +1776,13 @@ function abrirAdd({ mealId = null, data = null, foodId = null } = {}) {
   if (!meal && estado.tela === 'refeicao' && estado.refeicao && estado.refeicao.mealId !== OUTROS) meal = estado.refeicao.mealId;
   if (!meal) { const a = refeicaoAgora(lista); meal = a ? a.id : (lista[0] && lista[0].id); }
   const f = foodId ? derivados().alimentos.get(foodId) : null;
-  estado.add = { data: dia, mealId: meal, foodId: f ? f.id : null, gramas: f ? gramasSugeridas(f) : '', busca: '', novoItem: null };
+  estado.add = { data: dia, mealId: meal, foodId: f ? f.id : null, gramas: f ? gramasSugeridas(f) : '', busca: '', novoItem: null,
+    modo: f && num(f.unit_g) ? 'un' : 'g', definindoUn: false };
   $('#add-busca').value = '';
   renderAdd();
   abrirSheet($('#sheet-add'));
   $('#add-lista').scrollTop = 0;
-  if (f) posicionarRegua('add-regua', num(estado.add.gramas));
+  if (f) posicionarRegua('add-regua', valorReguaAdd(num(estado.add.gramas)));
   carregarTaco().catch(() => {});   // já baixa a TACO: a busca fica instantânea
 }
 
@@ -1836,10 +1852,9 @@ function destacar(nome, q) {
 
 /** Linha de alimento: nome, macros por 100 g coloridos e as kcal em destaque à direita. */
 function linhaAlimentoHTML({ acao, dados, nome, q, kcal, p, c, g, origem = '', selecionado = false }) {
-  const v = (x) => fmt.ate1(x || 0);
   return `<button type="button" class="ali press" data-acao="${acao}" ${dados} aria-pressed="${selecionado}">
     <span class="ali-texto"><span class="ali-nome">${q ? destacar(nome, q) : esc(nome)}</span>
-      <span class="ali-macros num">${origem ? `<span class="ali-origem">${origem}</span>` : ''}<span class="t-prot">P ${v(p)}</span><span class="t-carb">C ${v(c)}</span><span class="t-gord">G ${v(g)}</span></span></span>
+      <span class="ali-macros num">${origem ? `<span class="ali-origem">${origem}</span>` : ''}${macrosIcHTML({ p, c, g })}</span></span>
     <span class="ali-kcal num"><b>${fmt.int(kcal || 0)}</b><small>kcal/100g</small></span>
     <span class="ali-check" aria-hidden="true">${ic(P.check, 14, 3)}</span></button>`;
 }
@@ -1853,13 +1868,13 @@ function nestaRefeicaoHTML() {
   const linhas = itens.map((e) => {
     const v = R.macrosDoItem(e.grams, e);
     return `<li class="nr-item${a.novoItem === e.id ? ' entrou' : ''}">
-      <span class="nr-texto"><span class="nr-nome">${esc(e.food_name || 'Alimento')}</span><span class="nr-sub num">${fmt.ate1(num(e.grams))} g · <span class="t-prot">P ${fmt.int(v.p)}</span> <span class="t-carb">C ${fmt.int(v.c)}</span> <span class="t-gord">G ${fmt.int(v.g)}</span></span></span>
+      <span class="nr-texto"><span class="nr-nome">${esc(e.food_name || 'Alimento')}</span><span class="nr-sub num"><span class="nr-g">${fmt.ate1(num(e.grams))} g</span>${macrosIcHTML(v, { int: true })}</span></span>
       <span class="nr-kcal num">${fmt.int(v.kcal)}<small> kcal</small></span>
       <button type="button" class="nr-tirar press hit" data-acao="add-tirar" data-id="${e.id}" aria-label="Tirar ${esc(e.food_name || 'item')}">${ic(P.menos, 14, 2.6)}</button></li>`;
   }).join('');
   a.novoItem = null;
   return `<section class="nesta" aria-label="Nesta refeição">
-    <div class="nesta-topo"><h2>Nesta refeição</h2><span class="nesta-total num"><b>${fmt.int(t.kcal)}</b> kcal · <span class="t-prot">P ${fmt.int(t.p)}</span> <span class="t-carb">C ${fmt.int(t.c)}</span> <span class="t-gord">G ${fmt.int(t.g)}</span></span></div>
+    <div class="nesta-topo"><h2>Nesta refeição</h2><span class="nesta-total num"><b>${fmt.int(t.kcal)}</b> kcal ${macrosIcHTML(t, { int: true })}</span></div>
     <ol class="nesta-lista">${linhas}</ol></section>`;
 }
 
@@ -1904,7 +1919,7 @@ function renderAddLista() {
 /** Escolhe um alimento no sheet (já existente ou recém-copiado) e sobe o painel. */
 function escolherNoAdd(f) {
   const a = estado.add;
-  if (a.foodId !== f.id) { a.foodId = f.id; a.gramas = gramasSugeridas(f); }
+  if (a.foodId !== f.id) { a.foodId = f.id; a.gramas = gramasSugeridas(f); a.modo = num(f.unit_g) ? 'un' : 'g'; a.definindoUn = false; }
   $$('#add-lista .ali[data-id]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.id === a.foodId)));
   renderAddPainel();
   vibrar(5);
@@ -1921,10 +1936,32 @@ function renderAddPainel() {
     return;
   }
   const g = num(a.gramas) || 0;
+  const un = num(f.unit_g);
+  const rotUn = esc(f.unit_label || 'un');
+  if (!un) a.modo = 'g';
+  const emUn = a.modo === 'un';
   const sugestoes = [];
   if (num(f.last_grams)) sugestoes.push([num(f.last_grams), `Última · ${fmt.ate1(num(f.last_grams))} g`]);
-  if (num(f.unit_g) && num(f.unit_g) !== num(f.last_grams)) sugestoes.push([num(f.unit_g), `1 ${esc(f.unit_label || 'un')} · ${fmt.ate1(num(f.unit_g))} g`]);
-  if (!sugestoes.some(([v]) => v === 100)) sugestoes.push([100, '100 g']);
+  if (un) [1, 2, 3].forEach((n) => { if (n * un !== num(f.last_grams)) sugestoes.push([n * un, `${n} ${rotUn} · ${fmt.ate1(n * un)} g`]); });
+  if (!un && !sugestoes.some(([v]) => v === 100)) sugestoes.push([100, '100 g']);
+  const unidades = un
+    ? `<div class="seg-medida" role="group" aria-label="Medir em">
+        <button type="button" class="press" data-acao="add-modo" data-modo="g" aria-pressed="${!emUn}">Gramas</button>
+        <button type="button" class="press" data-acao="add-modo" data-modo="un" aria-pressed="${emUn}">Unidades <small>1 ${rotUn} = ${fmt.ate1(un)} g</small></button></div>`
+    : (a.definindoUn
+      ? `<div class="def-un"><span>1</span>
+          <input id="add-un-rot" type="text" maxlength="12" placeholder="un" value="un" aria-label="Nome da unidade (ex.: fatia, colher)" autocomplete="off">
+          <span>=</span><input id="add-un-g" class="num" type="text" inputmode="decimal" placeholder="50" aria-label="Gramas de uma unidade" autocomplete="off">
+          <span>g</span><button type="button" class="btn-mini press" data-acao="add-un-salvar">Salvar</button></div>`
+      : '<button type="button" class="link-un press" data-acao="add-un-definir">+ Definir uma unidade (ex.: 1 fatia = 25 g)</button>');
+  const regua = emUn
+    ? reguaHTML('add-regua', { min: 0, max: 20, passo: 0.5, px: 44, maior: 2, rotuloCada: 2, valor: g / un, rotulo: `Unidades de ${rotUn}, deslize para os lados`,
+      legenda: `Deslize para escolher quantas ${rotUn}`, unidade: rotUn, fmtRotulo: (v) => String(v),
+      bolha: (v) => `${fmt.ate1(v)} ${rotUn} · ${fmt.ate1(v * un)} g`,
+      onChange: (v) => { a.gramas = paraCampo(arred(v * un, 1)); $('#add-gramas').value = a.gramas; atualizarAddResultado(); } })
+    : reguaHTML('add-regua', { min: 0, max: 1000, passo: 1, px: 6, maior: 10, rotuloCada: 10, valor: g, rotulo: 'Gramas, deslize para os lados',
+      legenda: 'Deslize para escolher as gramas', unidade: 'g', fmtRotulo: (v) => String(v), bolha: (v) => `${fmt.int(v)} g`,
+      onChange: (v) => { a.gramas = paraCampo(v); $('#add-gramas').value = a.gramas; atualizarAddResultado(); } });
   const jaAberto = painel.classList.contains('is-aberto');
   painel.innerHTML = `<div class="painel-conteudo">
     <div class="painel-cabeca">
@@ -1937,12 +1974,12 @@ function renderAddPainel() {
         value="${esc(a.gramas)}" data-campo="add-gramas" data-seleciona aria-label="Gramas (também dá para digitar)"><span class="unidade">g</span></label>
     </div>
     <div class="macro-blocos num">
-      <div class="mb mb-prot"><span class="mb-rot">Proteína</span><span class="mb-v" id="add-p"></span></div>
-      <div class="mb mb-carb"><span class="mb-rot">Carbo</span><span class="mb-v" id="add-c"></span></div>
-      <div class="mb mb-gord"><span class="mb-rot">Gordura</span><span class="mb-v" id="add-g"></span></div>
+      <div class="mb mb-prot"><span class="mb-rot">${ic(P.prot, 13, 2.3)}Proteína</span><span class="mb-v" id="add-p"></span></div>
+      <div class="mb mb-carb"><span class="mb-rot">${ic(P.carb, 13, 2.3)}Carbo</span><span class="mb-v" id="add-c"></span></div>
+      <div class="mb mb-gord"><span class="mb-rot">${ic(P.gord, 13, 2.3)}Gordura</span><span class="mb-v" id="add-g"></span></div>
     </div>
-    ${reguaHTML('add-regua', { min: 0, max: 1000, passo: 1, px: 6, maior: 10, rotuloCada: 10, valor: g, rotulo: 'Gramas, deslize para os lados',
-      fmtRotulo: (v) => String(v), unidade: 'g', onChange: (v) => { a.gramas = paraCampo(v); $('#add-gramas').value = a.gramas; atualizarAddResultado(); } })}
+    ${unidades}
+    ${regua}
     <div class="sugestoes">${sugestoes.map(([v, t]) => `<button type="button" class="btn-sugestao press" data-acao="add-usar" data-g="${v}">${t}</button>`).join('')}</div>
     <button type="button" class="btn-confirmar press" data-acao="add-confirmar" id="add-cta">
       <span class="l1" id="add-cta-l1">Adicionar</span><span class="l2 num" id="add-delta"></span></button>
@@ -1950,8 +1987,16 @@ function renderAddPainel() {
   sheet.classList.add('com-painel');
   if (!jaAberto) { painel.getBoundingClientRect(); painel.classList.add('is-aberto'); }
   else if (!semMovimento()) $('.painel-conteudo', painel).animate([{ opacity: 0.4 }, { opacity: 1 }], { duration: 160, easing: 'ease-out' });
-  posicionarRegua('add-regua', g);
+  posicionarRegua('add-regua', emUn ? g / un : g);
   atualizarAddResultado();
+}
+
+/** Valor da régua para as gramas do estado (em unidades, se for o modo). */
+function valorReguaAdd(g) {
+  const a = estado.add;
+  const f = a && derivados().alimentos.get(a.foodId);
+  const un = f && num(f.unit_g);
+  return a && a.modo === 'un' && un ? g / un : g;
 }
 
 /** Resultado ao vivo enquanto a régua roda ou o peso é digitado. */
@@ -2015,7 +2060,9 @@ function reguaHTML(id, cfg) {
   let rotulos = '';
   for (let i = 0; i <= passos; i += r.rotuloCada) rotulos += `<span class="rp-rotulo num" style="left:${i * r.px}px">${r.fmtRotulo(arred(r.min + i * r.passo, 2))}</span>`;
   const v = cfg.valor;
-  return `<div class="regua-peso" style="--rp-px:${r.px}px;--rp-maior:${r.maior}">
+  return `${r.legenda ? `<p class="rp-legenda">${ic(P.voltar, 12, 2.6)}${r.legenda}${ic(P.avancar, 12, 2.6)}</p>` : ''}
+    <div class="regua-peso${r.bolha ? ' com-bolha' : ''}" style="--rp-px:${r.px}px;--rp-maior:${r.maior}">
+    ${r.bolha ? `<span class="rp-bolha num" id="${id}-bolha" aria-hidden="true">${r.bolha(v || 0)}</span>` : ''}
     <div class="rp-rolagem" id="${id}" role="slider" tabindex="0" aria-label="${r.rotulo}"
       aria-valuemin="${r.min}" aria-valuemax="${r.max}" aria-valuenow="${v || ''}" aria-valuetext="${v ? fmt.ate1(v) + ' ' + r.unidade : ''}">
       <div class="rp-faixa"><div class="rp-marcas" style="width:${passos * r.px + 1}px">${rotulos}</div></div>
@@ -2033,6 +2080,13 @@ function posicionarRegua(id, valor, suave = false) {
   r.prog = true;
   r.ultimo = idx;
   rol.scrollTo({ left: idx * r.px, behavior: suave && !semMovimento() ? 'smooth' : 'auto' });
+  atualizarBolha(id, arred(r.min + idx * r.passo, 2));
+}
+
+function atualizarBolha(id, v) {
+  const r = REGUAS[id];
+  const b = document.getElementById(id + '-bolha');
+  if (r && r.bolha && b) b.textContent = r.bolha(v);
 }
 
 function ligarReguas() {
@@ -2054,6 +2108,7 @@ function ligarReguas() {
       rol.setAttribute('aria-valuenow', String(v));
       rol.setAttribute('aria-valuetext', `${fmt.ate1(v)} ${r.unidade}`);
       r.onChange(v);
+      atualizarBolha(rol.id, v);
       if (idx % (r.maior * (r.vibrarCada || 1)) === 0) vibrar(4);   // só nos tracinhos maiores
     }
     clearTimeout(r.timer);
@@ -2118,9 +2173,20 @@ function renderRefeicao() {
   atualizarTotalRefeicao();
 }
 
-/** P, C e G de um item em pílulas coloridas. */
+const NOME_MACRO = { p: 'proteína', c: 'carboidrato', g: 'gordura' };
+const CLASSE_MACRO = { p: 'prot', c: 'carb', g: 'gord' };
+
+/** Um macro com o seu ícone: <ovo> 31 g. O nome vai só para o leitor de tela. */
+function macroIcHTML(k, valor, { g = true, tam = 12 } = {}) {
+  return `<span class="mi t-${CLASSE_MACRO[k]}">${ic(P[CLASSE_MACRO[k]], tam, 2.3)}<span class="sr-only">${NOME_MACRO[k]} </span>${valor}${g ? ' g' : ''}</span>`;
+}
+function macrosIcHTML(v, opcoes) {
+  return ['p', 'c', 'g'].map((k) => macroIcHTML(k, opcoes && opcoes.int ? fmt.int(v[k] || 0) : fmt.ate1(v[k] || 0), opcoes)).join('');
+}
+
+/** P, C e G de um item em pílulas coloridas, com ícone. */
 function macrosPilulasHTML(v) {
-  return `<span class="mp mp-prot">P ${fmt.ate1(v.p)}</span><span class="mp mp-carb">C ${fmt.ate1(v.c)}</span><span class="mp mp-gord">G ${fmt.ate1(v.g)}</span>`;
+  return ['p', 'c', 'g'].map((k) => `<span class="mp mp-${CLASSE_MACRO[k]}">${ic(P[CLASSE_MACRO[k]], 12, 2.4)}<span class="sr-only">${NOME_MACRO[k]} </span>${fmt.ate1(v[k])} g</span>`).join('');
 }
 
 /**
@@ -4262,6 +4328,15 @@ const ACOES = {
   'abrir-add': (el) => abrirAdd({ mealId: el.dataset.meal || null }),
   'abrir-refeicao': (el) => irPara('refeicao', { mealId: el.dataset.meal, data: el.dataset.data || estado.data }),
   'dia-passo': (el) => mudarDia(Number(el.dataset.passo)),
+  'lt-agora': () => {
+    const h = R.hojeSP();
+    vibrar(5);
+    if (estado.data !== h) { estado.data = h; estado.ltSeguir = true; renderHoje(); return; }
+    const rol = $('#hoje .lt-rolagem');
+    if (!rol) return;
+    lt.programado = true;
+    rol.scrollTo({ left: Math.max(0, ltCentroDe(h, h, ltDias(h)) - rol.clientWidth / 2), behavior: semMovimento() ? 'auto' : 'smooth' });
+  },
   'dia-hoje': () => { const h = R.hojeSP(); if (estado.data !== h) mudarDia(R.diasEntre(estado.data, h)); },
   'abrir-checkin': (el) => irPara('checkin', { semana: Number(el.dataset.semana) || semanaAtual() }),
   'abrir-resumo': () => abrirResumo(estado.data),
@@ -4299,7 +4374,22 @@ const ACOES = {
     estado.add.gramas = paraCampo(g);
     $('#add-gramas').value = estado.add.gramas;
     atualizarAddResultado();
-    posicionarRegua('add-regua', g, true);
+    posicionarRegua('add-regua', valorReguaAdd(g), true);
+  },
+  'add-modo': (el) => { estado.add.modo = el.dataset.modo; renderAddPainel(); vibrar(5); },
+  'add-un-definir': () => { estado.add.definindoUn = true; renderAddPainel(); const i = $('#add-un-g'); if (i) i.focus(); },
+  'add-un-salvar': () => {
+    const a = estado.add;
+    const f = derivados().alimentos.get(a.foodId);
+    const g = num($('#add-un-g').value);
+    if (!f || !g || g <= 0) { aviso('Diga quantos gramas tem uma unidade.'); return; }
+    const rot = ($('#add-un-rot').value || 'un').trim().slice(0, 12) || 'un';
+    gravarLinha('foods', { ...f, unit_g: arred(g, 1), unit_label: rot });
+    processarFila();
+    a.definindoUn = false; a.modo = 'un';
+    a.gramas = paraCampo(arred(g, 1));
+    renderAddPainel();
+    aviso(`1 ${rot} = ${fmt.ate1(g)} g salvo em ${f.name}`);
   },
   'add-tirar': (el) => {
     const e = apagarLinha('meal_entries', el.dataset.id);
@@ -4418,7 +4508,7 @@ const CAMPOS = {
   },
   'peso-nota': (el) => { estado.peso.nota = el.value; },
   'add-busca': (el) => { estado.add.busca = el.value.slice(0, 40); renderAddLista(); },
-  'add-gramas': (el) => { el.value = limparNum(el.value, 5); estado.add.gramas = el.value; atualizarAddResultado(); const n = num(el.value); if (n !== null) posicionarRegua('add-regua', n, true); },
+  'add-gramas': (el) => { el.value = limparNum(el.value, 5); estado.add.gramas = el.value; atualizarAddResultado(); const n = num(el.value); if (n !== null) posicionarRegua('add-regua', valorReguaAdd(n), true); },
   'item-gramas': (el) => editarGramasItem(el, false),
   'alimentos-busca': (el) => { estado.alimentos.busca = el.value.slice(0, 40); renderListaAlimentos(); },
   al: (el) => {
