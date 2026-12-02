@@ -130,27 +130,26 @@
       <div class="alca" aria-hidden="true"></div>
       <div class="sheet-topo">
         <div class="col2">
-          <h1 id="add-h" class="sheet-titulo">Adicionar alimento</h1>
-          <p class="sheet-sub num" id="add-sub" hidden></p>
+          <h1 id="add-h" class="sheet-titulo">Adicionar</h1>
+          <p class="sheet-sub num" id="add-sub"></p>
         </div>
         <button type="button" class="btn-fechar press" data-acao="fechar-sheet" aria-label="Fechar">
           <svg class="ic" width="18" height="18" viewBox="0 0 24 24" stroke-width="2.2" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>
         </button>
       </div>
     </div>
-    <div class="grade-opcoes" role="group" aria-label="Refeição" id="add-refeicoes"></div>
-    <label class="busca">
-      <svg class="ic" width="18" height="18" viewBox="0 0 24 24" style="stroke: var(--texto-2)" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4 4"/></svg>
+    <div class="add-refeicoes" role="group" aria-label="Refeição" id="add-refeicoes"></div>
+    <label class="busca busca-add">
+      <svg class="ic" width="20" height="20" viewBox="0 0 24 24" style="stroke: var(--texto-2)" stroke-width="2.1" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4 4"/></svg>
       <span class="sr-only">Buscar alimento</span>
-      <input type="search" id="add-busca" enterkeyhint="search" autocomplete="off" autocorrect="off" spellcheck="false" placeholder="Buscar (seus alimentos e TACO)" data-campo="add-busca">
+      <input type="search" id="add-busca" enterkeyhint="search" autocomplete="off" autocorrect="off" spellcheck="false" placeholder="Buscar alimento" data-campo="add-busca">
+      <button type="button" class="busca-codigo press" data-acao="add-codigo" aria-label="Ler código de barras">
+        <svg class="ic" width="20" height="20" viewBox="0 0 24 24" stroke-width="2" aria-hidden="true"><path d="M4 7V5h3M17 5h3v2M20 17v2h-3M7 19H4v-2M8 8v8M11 8v8M14 8v8M17 8v8"/></svg>
+      </button>
     </label>
-    <div class="lista-titulo">
-      <h2 id="add-lista-titulo"></h2>
-      <button type="button" class="link link-13 hit" data-acao="ver-alimentos">Ver todos</button>
-    </div>
   </div>
   <div class="add-lista" id="add-lista"></div>
-  <div class="painel" id="add-painel"></div>
+  <div class="painel" id="add-painel" aria-live="polite"></div>
 </section>
 
 <!-- Editor genérico (Ajustes) -->

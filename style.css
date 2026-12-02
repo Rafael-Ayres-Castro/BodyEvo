@@ -706,6 +706,10 @@ body.com-sheet #palco { transform: translateY(12px) scale(0.92); border-radius: 
 }
 .is-real .lt-cartao { border: 0; background: var(--cartao); box-shadow: var(--sombra-item), 0 0 0 1px var(--linha); }
 .is-agora .lt-cartao { border-color: var(--violeta); }
+.lt-cartao { -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; }
+/* Segurando: afunda devagar (o gesto é deliberado); soltar volta rápido pelo .press */
+.lt-cartao.is-segurando { transform: scale(0.94); transition: transform 480ms var(--ease-out); }
+.ltc-add { margin-top: auto; }
 .ltc-topo { display: flex; align-items: center; justify-content: space-between; gap: 4px; min-width: 0; }
 .ltc-nome { font-size: 12px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 .ltc-hora { font-size: 12px; font-weight: 800; flex: none; }
@@ -809,7 +813,7 @@ body.com-sheet #palco { transform: translateY(12px) scale(0.92); border-radius: 
 .rp-marcas {
   position: relative; height: var(--rp-altura); margin-left: -0.5px;
   background-image:
-    repeating-linear-gradient(to right, var(--texto-3) 0 2px, transparent 2px calc(var(--rp-px) * 10)),
+    repeating-linear-gradient(to right, var(--texto-3) 0 2px, transparent 2px calc(var(--rp-px) * var(--rp-maior, 10))),
     repeating-linear-gradient(to right, var(--tracejado) 0 1px, transparent 1px var(--rp-px));
   background-size: 100% 30px, 100% 16px;
   background-repeat: no-repeat;
@@ -845,81 +849,112 @@ body.com-sheet #palco { transform: translateY(12px) scale(0.92); border-radius: 
 .campo-nota input { flex: 1; font-size: 16px; font-weight: 550; }
 
 /* 6d. Sheet de adicionar alimento */
-#sheet-add .add-topo { padding: 8px var(--pad) 0; display: flex; flex-direction: column; gap: 12px; flex: none; }
+#sheet-add .add-topo { padding: 8px var(--pad) 4px; display: flex; flex-direction: column; gap: 12px; flex: none; }
+
+/* Refeições em chips que rolam para o lado */
+.add-refeicoes { display: flex; gap: 6px; overflow-x: auto; scrollbar-width: none; margin: 0 calc(var(--pad) * -1); padding: 2px var(--pad); }
+.add-refeicoes::-webkit-scrollbar { display: none; }
+.chip-ref { flex: none; height: 34px; padding: 0 14px; border-radius: 17px; background: var(--chip); color: var(--texto-4); font-size: 14px; font-weight: 650; }
+.chip-ref[aria-pressed="true"] { background: var(--texto); color: var(--branco); }
+
+/* Busca grande, com o leitor de código de barras dentro */
+.busca-add { height: 52px; padding: 0 6px 0 16px; border-radius: var(--r-18); background: var(--campo); box-shadow: none; }
+.busca-add:focus-within { background: var(--cartao); box-shadow: var(--anel-foco); }
+.busca-add input { font-size: 17px; font-weight: 600; }
+.busca-codigo { width: 40px; height: 40px; flex: none; border-radius: 20px; display: flex; align-items: center; justify-content: center; color: var(--texto-4); }
+
 .add-lista {
   flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch;
-  padding: 4px var(--pad) 360px; display: flex; flex-direction: column; gap: 6px;
+  padding: 6px var(--pad) calc(var(--base-segura) + 16px); display: flex; flex-direction: column; gap: 6px;
+  transition: padding-bottom var(--t-sheet) var(--ease-drawer);
 }
-.lista-titulo { display: flex; align-items: baseline; justify-content: space-between; padding: 0 2px; }
-.lista-titulo h2 { font-size: 13px; font-weight: 700; color: var(--texto-2); }
-.item-alimento {
-  width: 100%; min-height: 58px; border-radius: var(--r-16); padding: 8px 12px 8px 14px;
-  display: flex; align-items: center; gap: 10px; text-align: left;
+#sheet-add.com-painel .add-lista { padding-bottom: 500px; }
+.lista-sec { margin: 12px 4px 2px; display: flex; align-items: baseline; gap: 8px; font-size: 13px; font-weight: 750; color: var(--texto-2); letter-spacing: 0.01em; }
+.lista-sec small { font-size: 12px; font-weight: 600; color: var(--icone-suave); }
+.lista-sec-linha { display: flex; align-items: baseline; justify-content: space-between; margin-right: 4px; }
+.lista-vazia { margin: 16px 0 8px; text-align: center; font-size: 14px; font-weight: 600; color: var(--texto-2); }
+
+/* Linha de alimento: nome, macros coloridos por 100 g e as kcal à direita */
+.ali {
+  width: 100%; min-height: 64px; padding: 10px 12px 10px 16px; border-radius: var(--r-18);
+  display: flex; align-items: center; gap: 12px; text-align: left;
   background: var(--cartao); box-shadow: var(--sombra-item);
 }
-.item-alimento[aria-pressed="true"] { box-shadow: var(--anel-item); }
-.ia-texto { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
-.ia-nome { font-size: 15px; font-weight: 700; }
-.ia-sub, .ia-ult { font-size: 12px; font-weight: 600; color: var(--texto-2); letter-spacing: 0.01em; }
-.ia-ult { font-weight: 650; white-space: nowrap; }
-.ia-check { width: 24px; height: 24px; flex: none; border-radius: 12px; display: flex; align-items: center; justify-content: center; background: var(--violeta-borda); color: var(--branco); }
-[aria-pressed="true"] > .ia-check { background: var(--violeta); }
-.lista-vazia { margin: 8px 0; text-align: center; font-size: 14px; font-weight: 600; color: var(--texto-2); }
-.taco-titulo { margin: 10px 2px 2px; display: flex; align-items: baseline; justify-content: space-between; gap: 8px; font-size: 13px; font-weight: 700; color: var(--texto-2); }
-.taco-titulo small { font-size: 12px; font-weight: 600; }
-.ia-mais { width: 24px; height: 24px; flex: none; border-radius: 12px; display: flex; align-items: center; justify-content: center; background: var(--violeta-fundo); color: var(--violeta-forte); }
-.acoes-novo { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 4px; }
+.ali[aria-pressed="true"] { box-shadow: var(--anel-item); }
+.ali-texto { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+.ali-nome { font-size: 15px; line-height: 1.3; font-weight: 650; color: var(--texto); }
+.ali-nome mark { background: none; color: var(--texto); font-weight: 800; }
+.ali-macros { display: flex; align-items: center; gap: 10px; font-size: 12px; font-weight: 750; letter-spacing: 0.01em; }
+.ali-origem { height: 18px; padding: 0 6px; border-radius: 9px; background: var(--chip); color: var(--texto-2); font-size: 10px; font-weight: 750; letter-spacing: 0.04em; display: inline-flex; align-items: center; }
+.ali-kcal { flex: none; display: flex; flex-direction: column; align-items: flex-end; line-height: 1.05; }
+.ali-kcal b { font-size: 19px; font-weight: 800; letter-spacing: -0.02em; }
+.ali-kcal small { font-size: 10px; font-weight: 650; color: var(--icone-suave); }
+.ali-check { width: 0; height: 24px; flex: none; border-radius: 12px; overflow: hidden; display: flex; align-items: center; justify-content: center;
+  background: var(--violeta); color: var(--branco); margin-left: -12px; opacity: 0; transform: scale(0.8);
+  transition: width 200ms var(--ease-out), margin 200ms var(--ease-out), opacity 160ms ease, transform 200ms var(--ease-out); }
+.ali[aria-pressed="true"] .ali-check { width: 24px; margin-left: 0; opacity: 1; transform: none; }
+.ali-novo { min-height: 52px; margin-top: 6px; border-radius: var(--r-18); border: 1.5px dashed var(--tracejado);
+  display: flex; align-items: center; justify-content: center; gap: 8px; font-size: 14px; font-weight: 700; color: var(--texto-5); }
 
+/* Nesta refeição: o foco é ver o que já entrou e as kcal de cada um */
+.nesta { background: var(--cartao); border-radius: var(--r-22); box-shadow: var(--sombra-leve); padding: 12px 6px 6px 16px; }
+.nesta-topo { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; padding-right: 10px; }
+.nesta-topo h2 { font-size: 13px; font-weight: 750; color: var(--texto-2); letter-spacing: 0.01em; }
+.nesta-total { font-size: 12px; font-weight: 700; color: var(--texto-2); display: flex; gap: 6px; align-items: baseline; }
+.nesta-total b { font-size: 16px; font-weight: 800; color: var(--texto); }
+.nesta-lista { list-style: none; margin: 6px 0 0; padding: 0; }
+.nr-item { display: flex; align-items: center; gap: 10px; min-height: 52px; padding: 6px 0; }
+.nr-item + .nr-item { border-top: 1px solid var(--linha); }
+.nr-texto { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.nr-nome { font-size: 14px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.nr-sub { font-size: 12px; font-weight: 650; color: var(--texto-2); }
+.nr-kcal { font-size: 16px; font-weight: 800; white-space: nowrap; }
+.nr-kcal small { font-size: 11px; font-weight: 650; color: var(--texto-2); }
+.nr-tirar { width: 32px; height: 32px; flex: none; border-radius: 16px; background: var(--chip); color: var(--texto-4); display: flex; align-items: center; justify-content: center; }
+/* O item recém-adicionado entra no topo da lista */
+.nr-item.entrou { animation: entrou 260ms var(--ease-out) backwards; }
+@keyframes entrou { from { opacity: 0; transform: translateY(-6px) scale(0.98); } }
+
+/* Painel do alimento: sobe quando um alimento é escolhido */
 .painel {
-  position: absolute; left: 0; right: 0; bottom: 0;
-  padding: 16px var(--pad) var(--base-segura);
-  background: var(--cartao); border-radius: var(--r-28) var(--r-28) 0 0;
-  box-shadow: var(--sombra-painel);
-  display: flex; flex-direction: column; gap: 12px;
+  position: absolute; left: 0; right: 0; bottom: 0; z-index: 2;
+  padding: 14px var(--pad) var(--base-segura);
+  background: var(--cartao); border-radius: var(--r-28) var(--r-28) 0 0; box-shadow: var(--sombra-painel);
+  transform: translateY(calc(100% + 24px)); visibility: hidden;
+  transition: transform 320ms var(--ease-drawer), visibility 0s linear 320ms;
 }
-.painel-nome { font-size: 17px; font-weight: 750; letter-spacing: -0.01em; }
+.painel.is-aberto { transform: none; visibility: visible; transition: transform 320ms var(--ease-drawer), visibility 0s; }
+.painel-conteudo { display: flex; flex-direction: column; gap: 12px; }
+.painel-cabeca { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.painel-nome { font-size: 17px; font-weight: 750; letter-spacing: -0.01em; line-height: 1.25; }
 .painel-sub { font-size: 12px; font-weight: 600; color: var(--texto-2); letter-spacing: 0.01em; }
-.balanca { display: flex; align-items: center; gap: 8px; }
-.btn-10 { width: 52px; height: 56px; flex: none; border-radius: var(--r-16); background: var(--chip); color: var(--texto); font-size: 14px; font-weight: 750; text-align: center; }
-.balanca-campo {
-  flex: 1; min-width: 0; height: 56px; padding: 0 16px; border-radius: var(--r-16); background: var(--campo);
-  display: flex; align-items: center; gap: 6px;
-}
-.balanca-campo:focus-within { box-shadow: var(--anel-foco); }
-.balanca-campo .rotulo-12 { white-space: nowrap; }
-.balanca-campo input { flex: 1; width: 100%; text-align: right; font-size: 28px; font-weight: 750; letter-spacing: -0.02em; }
-.balanca-campo .unidade { font-size: 16px; font-weight: 700; color: var(--texto-2); }
+.painel-numeros { display: flex; align-items: flex-end; justify-content: space-between; gap: 12px; }
+.pn-kcal { display: flex; align-items: baseline; gap: 5px; }
+.pn-kcal .n { font-size: 48px; line-height: 0.95; font-weight: 800; letter-spacing: -0.045em; }
+.pn-kcal .u { font-size: 16px; font-weight: 700; color: var(--texto-2); }
+.pn-gramas { display: flex; align-items: baseline; gap: 3px; height: 48px; padding: 0 14px; border-radius: var(--r-16); background: var(--campo); align-items: center; }
+.pn-gramas:focus-within { box-shadow: var(--anel-foco); background: var(--cartao); }
+.pn-gramas input { width: 64px; text-align: right; font-size: 24px; font-weight: 800; letter-spacing: -0.02em; }
+.pn-gramas .unidade { font-size: 15px; font-weight: 700; color: var(--texto-2); }
+.macro-blocos { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+.mb { border-radius: var(--r-16); padding: 9px 12px; display: flex; flex-direction: column; gap: 1px; }
+.mb-rot { font-size: 11px; font-weight: 700; letter-spacing: 0.02em; }
+.mb-v { font-size: 18px; font-weight: 800; letter-spacing: -0.01em; }
+.mb-prot { background: var(--violeta-fundo); color: var(--violeta-texto); }
+.mb-carb { background: var(--carb-fundo); color: var(--carb-texto); }
+.mb-gord { background: var(--gord-fundo); color: var(--gord-texto); }
+#add-painel .regua-peso { margin: 0 calc(var(--pad) * -1); }
 .sugestoes { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.btn-sugestao { height: 32px; padding: 0 12px; border-radius: 16px; background: var(--violeta-fundo); color: var(--violeta-forte); font-size: 13px; font-weight: 700; }
-.resultado { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding-top: 12px; border-top: 1px solid var(--linha); }
-.resultado-kcal { display: flex; align-items: baseline; gap: 4px; }
-.resultado-kcal .n { font-size: 30px; line-height: 1; font-weight: 750; letter-spacing: -0.03em; }
-.resultado-kcal .u { font-size: 14px; font-weight: 650; color: var(--texto-2); }
-.pilulas { display: flex; gap: 6px; }
-.pilula { height: 28px; padding: 0 9px; border-radius: 14px; display: inline-flex; align-items: center; font-size: 12px; font-weight: 750; letter-spacing: 0.01em; white-space: nowrap; }
+.btn-sugestao { height: 32px; padding: 0 12px; border-radius: 16px; background: var(--chip); color: var(--texto-4); font-size: 13px; font-weight: 700; }
 .btn-confirmar {
-  height: 54px; border-radius: 27px; width: 100%; background: var(--texto); color: var(--branco);
-  display: flex; flex-direction: column; align-items: center; justify-content: center;
+  height: 60px; border-radius: 30px; width: 100%; background: var(--texto); color: var(--branco);
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 1px;
 }
-.btn-confirmar .l1 { font-size: 16px; font-weight: 700; }
+.btn-confirmar .l1 { font-size: 16px; font-weight: 750; }
 .btn-confirmar .l2 { font-size: 11px; font-weight: 600; color: var(--branco-72); letter-spacing: 0.01em; }
 .btn-confirmar:disabled { opacity: 0.45; }
 
 /* 6e. Refeição */
-.horario { display: flex; flex-wrap: wrap; align-items: stretch; gap: 8px; }
-.hr-bloco { flex: 1; min-width: 0; padding: 10px 14px; border-radius: var(--r-18); background: var(--cartao); box-shadow: var(--sombra-leve);
-  display: flex; flex-direction: column; gap: 2px; }
-.hr-editar { position: relative; flex: 1.5; cursor: pointer; }
-.hr-linha { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
-.hr-valor { font-size: 26px; line-height: 1.1; font-weight: 800; letter-spacing: -0.02em; }
-.hr-valor.is-sugerido { color: var(--texto-2); font-weight: 650; }
-.hr-alterar { display: inline-flex; align-items: center; gap: 4px; font-size: 13px; font-weight: 700; color: var(--violeta-texto); }
-/* O campo nativo cobre o bloco todo: no iPhone abre a roda de horário. 16px evita o zoom. */
-.hr-input { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; font-size: 16px; cursor: pointer; }
-.horario .cc-hint { flex-basis: 100%; padding: 0 4px; }
-/* Confirma o horário salvo: o bloco acende em verde e volta ao normal (só cor). */
-.hr-editar.is-salvo { animation: hora-salva var(--t-valor) var(--ease-out); }
-@keyframes hora-salva { from { background: var(--ok-fundo); box-shadow: 0 0 0 2px var(--ok-ponto); } }
 .total-refeicao .tr-topo { display: flex; align-items: flex-end; justify-content: space-between; gap: 12px; }
 .tr-kcal { display: flex; align-items: baseline; gap: 5px; }
 .tr-kcal .n { font-size: 40px; line-height: 1; font-weight: 750; letter-spacing: -0.035em; }
@@ -948,10 +983,19 @@ body.com-sheet #palco { transform: translateY(12px) scale(0.92); border-radius: 
 .il-texto { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
 .il-nome { font-size: 15px; font-weight: 700; }
 .il-sub { font-size: 12px; font-weight: 600; color: var(--texto-2); letter-spacing: 0.01em; }
+.il-macros { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 2px; }
+.mp { height: 22px; padding: 0 8px; border-radius: 11px; display: inline-flex; align-items: center; font-size: 12px; font-weight: 750; letter-spacing: 0.01em; }
+.mp-prot { background: var(--violeta-fundo); color: var(--violeta-texto); }
+.mp-carb { background: var(--carb-fundo); color: var(--carb-texto); }
+.mp-gord { background: var(--gord-fundo); color: var(--gord-texto); }
+.il-dir { display: flex; flex-direction: column; align-items: flex-end; gap: 6px; flex: none; }
 .campo-g { width: 84px; height: 42px; padding: 0 10px; gap: 3px; }
 .campo-g .unidade { font-size: 12px; }
-.il-kcal { width: 52px; text-align: right; font-size: 15px; font-weight: 750; }
+.il-kcal { text-align: right; font-size: 18px; font-weight: 800; letter-spacing: -0.01em; white-space: nowrap; }
+.il-kcal small { font-size: 12px; font-weight: 650; color: var(--texto-2); letter-spacing: 0; }
 .btn-lixo { width: 36px; height: 36px; border-radius: 18px; flex: none; background: var(--chip); color: var(--texto-4); display: flex; align-items: center; justify-content: center; }
+.btn-add-alimento { height: 56px; border-radius: 28px; width: 100%; display: flex; align-items: center; justify-content: center; gap: 8px;
+  background: var(--violeta-fundo); color: var(--violeta-forte); font-size: 16px; font-weight: 750; }
 .nota-rodape { padding: 0 8px; text-align: center; font-size: 12px; line-height: 1.45; font-weight: 550; color: var(--texto-2); letter-spacing: 0.01em; }
 
 /* 6f. Meus alimentos */
@@ -997,6 +1041,8 @@ body.com-sheet #palco { transform: translateY(12px) scale(0.92); border-radius: 
 .conf-icone { width: 24px; height: 24px; flex: none; border-radius: 12px; display: flex; align-items: center; justify-content: center; background: var(--cor); color: var(--branco); }
 .conf-titulo { font-size: 14px; font-weight: 750; color: var(--cor); }
 .conferencia p { font-size: 13px; line-height: 1.45; font-weight: 600; color: var(--texto-4); }
+.editor-sub { padding: 0 4px; font-size: 14px; font-weight: 600; color: var(--texto-2); }
+.btn-texto.is-perigo { color: var(--alerta); }
 .btn-texto { height: 44px; font-size: 15px; font-weight: 700; color: var(--texto-5); text-align: center; }
 
 /* 6h. Metas */
@@ -1252,6 +1298,11 @@ body.com-sheet #palco { transform: translateY(12px) scale(0.92); border-radius: 
 @keyframes surgir { from { opacity: 0; transform: translateY(10px); } }
 
 @media (prefers-reduced-motion: reduce) {
+  .lt-cartao.is-segurando { transform: none; }
+  .nr-item.entrou { animation-name: aparecer; }
+  .painel { transition: opacity 200ms ease, visibility 0s linear 200ms; transform: none; opacity: 0; }
+  .painel.is-aberto { opacity: 1; transition: opacity 200ms ease, visibility 0s; }
+  .ali-check { transition: none; }
   .press:active { transform: none; }
   .anel-arco, .barra-fill, .regua-marcador, .seg-ind, .chave::before, .item-linha, .btn-atualizar svg { transition: none; }
   #palco { transition: none; }

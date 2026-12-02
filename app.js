@@ -1360,15 +1360,14 @@ function ltDiaHTML(iso, hoje, sel) {
   const cartoes = pontos.map((p, i) => {
     const nome = esc(p.m.name);
     const corpo = p.real
-      ? `<span class="ltc-topo"><span class="ltc-nome">${nome}</span><span class="ltc-hora num">${p.hora}</span></span>
+      ? `<span class="ltc-topo"><span class="ltc-nome">${nome}</span></span>
          <span class="ltc-kcal num">${fmt.int(p.t.kcal)}<small> kcal</small></span>
          <span class="ltc-macros num"><span class="t-prot">P ${fmt.int(p.t.p)}</span><span class="t-carb">C ${fmt.int(p.t.c)}</span><span class="t-gord">G ${fmt.int(p.t.g)}</span></span>`
       : `<span class="ltc-topo"><span class="ltc-nome">${nome}</span>${p.agora ? '<span class="tag-agora">agora</span>' : ''}</span>
-         <span class="ltc-sug num">sugerido ${p.hora}</span>
-         <span class="ltc-add">${ic(P.mais, 13, 2.6)}Adicionar</span>`;
+         <span class="ltc-add">${ic(P.mais, 14, 2.6)}Adicionar</span>`;
     const rotulo = p.real
-      ? `${nome}, registrada às ${p.hora}: ${fmt.int(p.t.kcal)} kcal, proteína ${fmt.int(p.t.p)} g, carboidrato ${fmt.int(p.t.c)} g, gordura ${fmt.int(p.t.g)} g. Abrir para editar.`
-      : `${nome}, horário sugerido ${p.hora}. Abrir para adicionar alimentos.`;
+      ? `${nome}, às ${p.hora}: ${fmt.int(p.t.kcal)} kcal, proteína ${fmt.int(p.t.p)} g, carboidrato ${fmt.int(p.t.c)} g, gordura ${fmt.int(p.t.g)} g. Toque para editar; segure para mudar o horário ou apagar.`
+      : `${nome}, por volta das ${p.hora}. Toque para adicionar alimentos; segure para mudar o horário.`;
     return `<li class="lt-item${p.real ? ' is-real' : ''}${p.agora ? ' is-agora' : ''}" style="--x:${p.x.toFixed(1)}px;--esq:${esq[i].toFixed(1)}px">
       <span class="lt-bola" aria-hidden="true"></span>
       <button type="button" class="lt-cartao press" data-acao="abrir-refeicao" data-meal="${p.m.id}" data-data="${iso}" aria-label="${rotulo}">${corpo}</button></li>`;
@@ -1596,7 +1595,7 @@ function abrirPeso({ manual = false } = {}) {
   $('#peso-sub').textContent = `${dataMedia(data)} · dia ${R.diasEntre(cfg().inicio, data) + 1}`;
   renderPeso();
   abrirSheet($('#sheet-peso'));
-  posicionarRegua();
+  posicionarRegua('peso-regua', num(estado.peso.texto));
 }
 
 function gastoAtualDoSheet() {
@@ -1681,81 +1680,22 @@ function renderPeso() {
     </div>
 
     <button type="button" class="btn-principal btn-salvar-grande press mt-auto" data-acao="peso-salvar">Salvar</button>`;
-  posicionarRegua();
+  posicionarRegua('peso-regua', num(p.texto));
 }
 
-/* ---------- Régua do peso: rolar com o dedo, de 0,1 em 0,1 kg ----------
-   Rolagem nativa (com inércia). A agulha fica no centro; ao parar, alinha no tracinho. */
-
-const RP_PX = 12;          // 0,1 kg = 12 px (também em --rp-px no style.css)
-const RP_FAIXA = 20;       // kg para cada lado do peso inicial
-const regua = { min: 0, max: 0, prog: false, timer: 0, ultimo: null };
-
+/** Régua do peso: 0,1 kg por tracinho, 20 kg para cada lado do peso inicial. */
 function reguaPesoHTML(valor) {
   const base = Math.round(valor || cfg().pesoInicial || 75);
-  regua.min = Math.max(30, base - RP_FAIXA);
-  regua.max = Math.min(250, base + RP_FAIXA);
-  const passos = Math.round((regua.max - regua.min) * 10);
-  let rotulos = '';
-  for (let kg = regua.min; kg <= regua.max; kg++) rotulos += `<span class="rp-rotulo num" style="left:${(kg - regua.min) * 10 * RP_PX}px">${kg}</span>`;
-  return `<div class="regua-peso">
-    <div class="rp-rolagem" id="peso-regua" role="slider" tabindex="0" aria-label="Peso, deslize para os lados"
-      aria-valuemin="${regua.min}" aria-valuemax="${regua.max}" aria-valuenow="${valor || ''}" aria-valuetext="${valor ? fmt.d1(valor) + ' kg' : ''}">
-      <div class="rp-faixa"><div class="rp-marcas" style="width:${passos * RP_PX + 1}px">${rotulos}</div></div>
-    </div>
-    <span class="rp-agulha" aria-hidden="true"></span>
-  </div>`;
-}
-
-/** Leva a régua até o peso do estado, sem contar como mexida do usuário. */
-function posicionarRegua(suave = false) {
-  const rol = $('#peso-regua');
-  const n = num(estado.peso && estado.peso.texto);
-  if (!rol || n === null) return;
-  const idx = Math.round((Math.max(regua.min, Math.min(regua.max, n)) - regua.min) * 10);
-  regua.prog = true;
-  regua.ultimo = idx;
-  rol.scrollTo({ left: idx * RP_PX, behavior: suave && !semMovimento() ? 'smooth' : 'auto' });
-}
-
-function ligarReguaPeso() {
-  const raiz = $('#peso-corpo');
-  const deUsuario = (e) => { if (e.target.closest && e.target.closest('#peso-regua')) regua.prog = false; };
-  raiz.addEventListener('pointerdown', deUsuario);
-  raiz.addEventListener('touchstart', deUsuario, { passive: true });
-  raiz.addEventListener('wheel', deUsuario, { passive: true });
-  raiz.addEventListener('scroll', (e) => {
-    const rol = e.target;
-    if (rol.id !== 'peso-regua') return;
-    const idx = Math.round(rol.scrollLeft / RP_PX);
-    if (!regua.prog && idx !== regua.ultimo) {
-      regua.ultimo = idx;
-      const v = arred(regua.min + idx / 10, 1);
+  return reguaHTML('peso-regua', {
+    min: Math.max(30, base - 20), max: Math.min(250, base + 20), passo: 0.1, px: 12, maior: 10, rotuloCada: 10,
+    valor, rotulo: 'Peso, deslize para os lados', unidade: 'kg', fmtRotulo: (v) => String(Math.round(v)),
+    onChange: (v) => {
       const p = estado.peso;
       p.texto = fmt.d1(v);
       p.tocado = true;
       $('#peso-input').value = p.texto;
       $('#peso-nota').textContent = notaPeso();
-      rol.setAttribute('aria-valuenow', String(v));
-      rol.setAttribute('aria-valuetext', `${p.texto} kg`);
-      if (idx % 10 === 0) vibrar(4);   // só no kg inteiro: avisa sem cansar
-    }
-    clearTimeout(regua.timer);
-    regua.timer = setTimeout(() => {   // parou: encaixa no tracinho
-      const alvo = Math.round(rol.scrollLeft / RP_PX) * RP_PX;
-      if (Math.abs(rol.scrollLeft - alvo) > 0.5) { regua.prog = true; rol.scrollTo({ left: alvo, behavior: 'smooth' }); }
-    }, 120);
-  }, { capture: true, passive: true });   // scroll não borbulha: escuta na captura
-  raiz.addEventListener('keydown', (e) => {
-    if (e.target.id !== 'peso-regua' || (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight')) return;
-    e.preventDefault();
-    const p = estado.peso;
-    const n = num(p.texto) || regua.min;
-    p.texto = fmt.d1(Math.max(regua.min, Math.min(regua.max, arred(n + (e.key === 'ArrowRight' ? 0.1 : -0.1), 1))));
-    p.tocado = true;
-    $('#peso-input').value = p.texto;
-    $('#peso-nota').textContent = notaPeso();
-    posicionarRegua(true);
+    },
   });
 }
 
@@ -1808,7 +1748,9 @@ async function atualizarGarmin() {
   }
 }
 
-/* ---------- 4d. Sheet: adicionar alimento ---------- */
+/* ---------- 4d. Sheet: adicionar alimento ----------
+   Busca ao vivo nos seus alimentos e na TACO; tocar num alimento sobe o painel com a régua
+   de gramas. Adicionar não fecha o sheet: o item entra em "Nesta refeição" e dá para seguir. */
 
 function abrirAdd({ mealId = null, data = null, foodId = null } = {}) {
   if (!cache.settings) return;
@@ -1819,14 +1761,13 @@ function abrirAdd({ mealId = null, data = null, foodId = null } = {}) {
   if (!meal && estado.tela === 'refeicao' && estado.refeicao && estado.refeicao.mealId !== OUTROS) meal = estado.refeicao.mealId;
   if (!meal) { const a = refeicaoAgora(lista); meal = a ? a.id : (lista[0] && lista[0].id); }
   const f = foodId ? derivados().alimentos.get(foodId) : null;
-  estado.add = { data: dia, mealId: meal, foodId: f ? f.id : null, gramas: f ? gramasSugeridas(f) : '', busca: '' };
+  estado.add = { data: dia, mealId: meal, foodId: f ? f.id : null, gramas: f ? gramasSugeridas(f) : '', busca: '', novoItem: null };
   $('#add-busca').value = '';
-  const sub = $('#add-sub');
-  sub.hidden = dia === R.hojeSP();
-  sub.textContent = dataMedia(dia);
   renderAdd();
   abrirSheet($('#sheet-add'));
   $('#add-lista').scrollTop = 0;
+  if (f) posicionarRegua('add-regua', num(estado.add.gramas));
+  carregarTaco().catch(() => {});   // já baixa a TACO: a busca fica instantânea
 }
 
 function gramasSugeridas(f) {
@@ -1837,11 +1778,10 @@ function gramasSugeridas(f) {
 function renderAdd() {
   const a = estado.add;
   const lista = refeicoesDoDia(a.data).filter((m) => m.id !== OUTROS);
-  const grade = $('#add-refeicoes');
-  const n = lista.length;
-  grade.style.gridTemplateColumns = `repeat(${n}, minmax(${n > 5 ? '64px' : '0'}, 1fr))`;
-  grade.style.overflowX = n > 5 ? 'auto' : '';
-  grade.innerHTML = lista.map((m) => `<button type="button" class="press" data-acao="add-refeicao" data-meal="${m.id}" aria-pressed="${m.id === a.mealId}">${esc(curto(m.name))}</button>`).join('');
+  const meal = derivados().refeicoes.get(a.mealId);
+  $('#add-h').textContent = meal ? `Adicionar ${artigo(meal.name)} ${minuscula(meal.name)}` : 'Adicionar';
+  $('#add-sub').textContent = a.data === R.hojeSP() ? 'Hoje' : dataMedia(a.data);
+  $('#add-refeicoes').innerHTML = lista.map((m) => `<button type="button" class="chip-ref press" data-acao="add-refeicao" data-meal="${m.id}" aria-pressed="${m.id === a.mealId}">${esc(curto(m.name))}</button>`).join('');
   renderAddLista();
   renderAddPainel();
 }
@@ -1867,46 +1807,105 @@ function porCemTexto(f, comUnidade = false) {
   return `${fmt.int(num(f.kcal_100g) || 0)} kcal · P ${fmt.ate1(num(f.protein_100g) || 0)}${u} · C ${fmt.ate1(num(f.carb_100g) || 0)}${u} · G ${fmt.ate1(num(f.fat_100g) || 0)}${u}`;
 }
 
-function renderAddLista() {
+/** Ordem da busca: começa com o termo, depois uma palavra começa com ele, depois o resto. */
+function notaBusca(nome, q) {
+  const n = R.normalizar(nome);
+  const w = q.split(/[\s,]+/)[0];
+  return n.startsWith(q) ? 0 : n.split(/[\s,()/-]+/).some((p) => p.startsWith(w)) ? 1 : 2;
+}
+
+/** Nome com o trecho buscado em destaque (ignora acentos e maiúsculas). */
+function destacar(nome, q) {
+  const palavras = q.split(/[\s,]+/).filter(Boolean);
+  if (!palavras.length) return esc(nome);
+  const chars = [...nome];
+  const norm = chars.map((c) => (c === ' ' ? ' ' : R.normalizar(c) || c)).join('');
+  const marca = new Array(chars.length).fill(false);
+  palavras.forEach((p) => {
+    const i = norm.indexOf(p);
+    if (i >= 0 && norm.length === chars.length) for (let k = i; k < i + p.length; k++) marca[k] = true;
+  });
+  let html = ''; let aberto = false;
+  chars.forEach((c, k) => {
+    if (marca[k] && !aberto) { html += '<mark>'; aberto = true; }
+    if (!marca[k] && aberto) { html += '</mark>'; aberto = false; }
+    html += esc(c);
+  });
+  return html + (aberto ? '</mark>' : '');
+}
+
+/** Linha de alimento: nome, macros por 100 g coloridos e as kcal em destaque à direita. */
+function linhaAlimentoHTML({ acao, dados, nome, q, kcal, p, c, g, origem = '', selecionado = false }) {
+  const v = (x) => fmt.ate1(x || 0);
+  return `<button type="button" class="ali press" data-acao="${acao}" ${dados} aria-pressed="${selecionado}">
+    <span class="ali-texto"><span class="ali-nome">${q ? destacar(nome, q) : esc(nome)}</span>
+      <span class="ali-macros num">${origem ? `<span class="ali-origem">${origem}</span>` : ''}<span class="t-prot">P ${v(p)}</span><span class="t-carb">C ${v(c)}</span><span class="t-gord">G ${v(g)}</span></span></span>
+    <span class="ali-kcal num"><b>${fmt.int(kcal || 0)}</b><small>kcal/100g</small></span>
+    <span class="ali-check" aria-hidden="true">${ic(P.check, 14, 3)}</span></button>`;
+}
+
+/** "Nesta refeição": o que já foi adicionado, com as kcal de cada item e o total. */
+function nestaRefeicaoHTML() {
   const a = estado.add;
-  const q = R.normalizar(a.busca);
-  const meal = derivados().refeicoes.get(a.mealId);
-  const foods = q
-    ? cache.foods.filter((f) => !f.archived && casaBusca(f.name, q)).sort((x, y) => x.name.localeCompare(y.name, 'pt-BR'))
-    : maisUsados(a.mealId);
-  $('#add-lista-titulo').textContent = q ? 'Resultados'
-    : `Mais usados ${meal ? (artigo(meal.name) === 'à' ? 'no horário da ' : 'no ') + minuscula(meal.name) : ''}`;
-  const itens = foods.map((f) => `<button type="button" class="item-alimento press" data-acao="add-escolher" data-id="${f.id}" aria-pressed="${f.id === a.foodId}">
-      <span class="ia-texto"><span class="ia-nome">${esc(f.name)}</span><span class="ia-sub num">${porCemTexto(f)}</span></span>
-      ${num(f.last_grams) ? `<span class="ia-ult num">últ. ${fmt.ate1(num(f.last_grams))} g</span>` : ''}
-      <span class="ia-check" aria-hidden="true">${ic(P.check, 14, 3)}</span></button>`).join('');
-  const vazio = q && !foods.length ? `<p class="lista-vazia">Nada com “${esc(a.busca.trim())}” nos seus alimentos.</p>` : '';
-  $('#add-lista').innerHTML = `${itens}${vazio}${q ? tacoNaListaHTML(a.busca, 'add-taco', 6) : ''}
-    <div class="acoes-novo">
-      <button type="button" class="btn-tracejado press" data-acao="add-novo">${ic(P.mais, 16, 2.4)}Cadastrar novo</button>
-      <button type="button" class="btn-tracejado press" data-acao="add-codigo">${ic(P.codigo, 16, 2.2)}Código de barras</button>
-    </div>`;
-  if (q && !taco) carregarTaco().then(() => { if (estado.add && estado.add.busca === a.busca) renderAddLista(); }).catch(() => {});
+  const itens = itensDaRefeicao(a.data, a.mealId);
+  if (!itens.length) return '';
+  const t = R.somarItens(itens);
+  const linhas = itens.map((e) => {
+    const v = R.macrosDoItem(e.grams, e);
+    return `<li class="nr-item${a.novoItem === e.id ? ' entrou' : ''}">
+      <span class="nr-texto"><span class="nr-nome">${esc(e.food_name || 'Alimento')}</span><span class="nr-sub num">${fmt.ate1(num(e.grams))} g · <span class="t-prot">P ${fmt.int(v.p)}</span> <span class="t-carb">C ${fmt.int(v.c)}</span> <span class="t-gord">G ${fmt.int(v.g)}</span></span></span>
+      <span class="nr-kcal num">${fmt.int(v.kcal)}<small> kcal</small></span>
+      <button type="button" class="nr-tirar press hit" data-acao="add-tirar" data-id="${e.id}" aria-label="Tirar ${esc(e.food_name || 'item')}">${ic(P.menos, 14, 2.6)}</button></li>`;
+  }).join('');
+  a.novoItem = null;
+  return `<section class="nesta" aria-label="Nesta refeição">
+    <div class="nesta-topo"><h2>Nesta refeição</h2><span class="nesta-total num"><b>${fmt.int(t.kcal)}</b> kcal · <span class="t-prot">P ${fmt.int(t.p)}</span> <span class="t-carb">C ${fmt.int(t.c)}</span> <span class="t-gord">G ${fmt.int(t.g)}</span></span></div>
+    <ol class="nesta-lista">${linhas}</ol></section>`;
 }
 
 /** Seção "Tabela TACO" abaixo dos resultados de uma busca. */
 let tacoMostrados = [];
 function tacoNaListaHTML(busca, acao, limite) {
   if (!taco) return '';
+  const q = R.normalizar(busca);
   // O que já foi copiado para "Meus alimentos" aparece só lá.
   tacoMostrados = buscarNaTaco(busca, limite + 10).filter((t) => !alimentoComNome(t.nome)).slice(0, limite);
   if (!tacoMostrados.length) return '';
-  return `<h3 class="taco-titulo">Tabela TACO <small>valores por 100 g</small></h3>
-    ${tacoMostrados.map((t, i) => `<button type="button" class="item-alimento press" data-acao="${acao}" data-i="${i}">
-      <span class="ia-texto"><span class="ia-nome">${esc(t.nome)}</span><span class="ia-sub num">${tacoTexto(t)}</span></span>
-      <span class="ia-mais" aria-hidden="true">${ic(P.mais, 14, 2.6)}</span></button>`).join('')}`;
+  return `<h3 class="lista-sec">Tabela TACO <small>${tacoMostrados.length} ${tacoMostrados.length === 1 ? 'resultado' : 'resultados'}</small></h3>
+    ${tacoMostrados.map((t, i) => linhaAlimentoHTML({ acao, dados: `data-i="${i}"`, nome: t.nome, q, kcal: t.kcal, p: t.p, c: t.c, g: t.g, origem: 'TACO' })).join('')}`;
 }
 
-/** Escolhe um alimento no sheet (já existente ou recém-copiado) e mostra o painel da balança. */
+function renderAddLista() {
+  const a = estado.add;
+  const q = R.normalizar(a.busca);
+  let html;
+  if (q) {
+    const meus = cache.foods.filter((f) => !f.archived && casaBusca(f.name, q))
+      .sort((x, y) => notaBusca(x.name, q) - notaBusca(y.name, q) || x.name.localeCompare(y.name, 'pt-BR'));
+    const linhas = meus.map((f) => linhaAlimentoHTML({ acao: 'add-escolher', dados: `data-id="${f.id}"`, nome: f.name, q,
+      kcal: num(f.kcal_100g), p: num(f.protein_100g), c: num(f.carb_100g), g: num(f.fat_100g), selecionado: f.id === a.foodId })).join('');
+    const tacoHTML = tacoNaListaHTML(a.busca, 'add-taco', 40);
+    const nada = !meus.length && !tacoHTML;
+    html = `${meus.length ? `<h3 class="lista-sec">Seus alimentos</h3>${linhas}` : ''}${tacoHTML}
+      ${nada ? `<p class="lista-vazia">${taco ? `Nada com “${esc(a.busca.trim())}”.` : 'Buscando na tabela TACO…'}</p>` : ''}
+      <button type="button" class="ali-novo press" data-acao="add-novo">${ic(P.mais, 16, 2.4)}Cadastrar “${esc(a.busca.trim())}”</button>`;
+    if (!taco) carregarTaco().then(() => { if (estado.add && estado.add.busca === a.busca) renderAddLista(); }).catch(() => {});
+  } else {
+    const usados = maisUsados(a.mealId).map((f) => linhaAlimentoHTML({ acao: 'add-escolher', dados: `data-id="${f.id}"`, nome: f.name, q: '',
+      kcal: num(f.kcal_100g), p: num(f.protein_100g), c: num(f.carb_100g), g: num(f.fat_100g), selecionado: f.id === a.foodId })).join('');
+    html = `${nestaRefeicaoHTML()}
+      <div class="lista-sec-linha"><h3 class="lista-sec">Mais usados</h3><button type="button" class="link link-13 hit" data-acao="ver-alimentos">Ver todos</button></div>
+      ${usados}
+      <button type="button" class="ali-novo press" data-acao="add-novo">${ic(P.mais, 16, 2.4)}Cadastrar novo alimento</button>`;
+  }
+  $('#add-lista').innerHTML = html;
+}
+
+/** Escolhe um alimento no sheet (já existente ou recém-copiado) e sobe o painel. */
 function escolherNoAdd(f) {
   const a = estado.add;
   if (a.foodId !== f.id) { a.foodId = f.id; a.gramas = gramasSugeridas(f); }
-  renderAddLista();
+  $$('#add-lista .ali[data-id]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.id === a.foodId)));
   renderAddPainel();
   vibrar(5);
 }
@@ -1915,36 +1914,47 @@ function renderAddPainel() {
   const a = estado.add;
   const f = a.foodId ? derivados().alimentos.get(a.foodId) : null;
   const painel = $('#add-painel');
-  const meal = derivados().refeicoes.get(a.mealId);
+  const sheet = $('#sheet-add');
   if (!f) {
-    painel.innerHTML = `<div class="col2"><p class="painel-nome">Escolha um alimento</p>
-      <p class="painel-sub">Toque num item da lista ou busque pelo nome.</p></div>
-      <button type="button" class="btn-confirmar" disabled><span class="l1">Adicionar ${meal ? artigo(meal.name) + ' ' + esc(minuscula(meal.name)) : ''}</span></button>`;
+    painel.classList.remove('is-aberto');
+    sheet.classList.remove('com-painel');
     return;
   }
+  const g = num(a.gramas) || 0;
   const sugestoes = [];
-  if (num(f.last_grams)) sugestoes.push(`<button type="button" class="btn-sugestao press hit" data-acao="add-usar" data-g="${num(f.last_grams)}">Última vez: ${fmt.ate1(num(f.last_grams))} g</button>`);
-  if (num(f.unit_g) && num(f.unit_g) !== num(f.last_grams)) sugestoes.push(`<button type="button" class="btn-sugestao press hit" data-acao="add-usar" data-g="${num(f.unit_g)}">1 ${esc(f.unit_label || 'un')} = ${fmt.ate1(num(f.unit_g))} g</button>`);
-  painel.innerHTML = `
-    <div class="col2"><p class="painel-nome">${esc(f.name)}</p><p class="painel-sub num">Por 100 g: ${porCemTexto(f, true)}</p></div>
-    <div class="balanca">
-      <button type="button" class="btn-10 press" data-acao="add-passo" data-passo="-10" aria-label="Menos 10 gramas">−10</button>
-      <label class="balanca-campo" for="add-gramas"><span class="rotulo-12">Peso na balança</span>
-        <input id="add-gramas" class="num" type="text" inputmode="decimal" enterkeyhint="done" autocomplete="off"
-          value="${esc(a.gramas)}" data-campo="add-gramas" data-seleciona><span class="unidade">g</span></label>
-      <button type="button" class="btn-10 press" data-acao="add-passo" data-passo="10" aria-label="Mais 10 gramas">+10</button>
+  if (num(f.last_grams)) sugestoes.push([num(f.last_grams), `Última · ${fmt.ate1(num(f.last_grams))} g`]);
+  if (num(f.unit_g) && num(f.unit_g) !== num(f.last_grams)) sugestoes.push([num(f.unit_g), `1 ${esc(f.unit_label || 'un')} · ${fmt.ate1(num(f.unit_g))} g`]);
+  if (!sugestoes.some(([v]) => v === 100)) sugestoes.push([100, '100 g']);
+  const jaAberto = painel.classList.contains('is-aberto');
+  painel.innerHTML = `<div class="painel-conteudo">
+    <div class="painel-cabeca">
+      <div class="col2"><p class="painel-nome">${esc(f.name)}</p><p class="painel-sub num">${fmt.int(num(f.kcal_100g) || 0)} kcal em 100 g</p></div>
+      <button type="button" class="btn-fechar press" data-acao="add-soltar" aria-label="Escolher outro alimento">${ic(P.baixo, 18, 2.4)}</button>
     </div>
-    <div class="sugestoes">${sugestoes.join('')}<span class="cc-hint">Zere a balança com o prato antes</span></div>
-    <div class="resultado" aria-live="polite">
-      <p class="resultado-kcal num"><span class="n" id="add-kcal"></span><span class="u">kcal</span></p>
-      <div class="pilulas num"><span class="pilula c-violeta-forte" id="add-p"></span><span class="pilula c-carb" id="add-c"></span><span class="pilula c-gord" id="add-g"></span></div>
+    <div class="painel-numeros">
+      <p class="pn-kcal num"><span class="n" id="add-kcal"></span><span class="u">kcal</span></p>
+      <label class="pn-gramas" for="add-gramas"><input id="add-gramas" class="num" type="text" inputmode="decimal" enterkeyhint="done" autocomplete="off"
+        value="${esc(a.gramas)}" data-campo="add-gramas" data-seleciona aria-label="Gramas (também dá para digitar)"><span class="unidade">g</span></label>
     </div>
+    <div class="macro-blocos num">
+      <div class="mb mb-prot"><span class="mb-rot">Proteína</span><span class="mb-v" id="add-p"></span></div>
+      <div class="mb mb-carb"><span class="mb-rot">Carbo</span><span class="mb-v" id="add-c"></span></div>
+      <div class="mb mb-gord"><span class="mb-rot">Gordura</span><span class="mb-v" id="add-g"></span></div>
+    </div>
+    ${reguaHTML('add-regua', { min: 0, max: 1000, passo: 1, px: 6, maior: 10, rotuloCada: 10, valor: g, rotulo: 'Gramas, deslize para os lados',
+      fmtRotulo: (v) => String(v), unidade: 'g', onChange: (v) => { a.gramas = paraCampo(v); $('#add-gramas').value = a.gramas; atualizarAddResultado(); } })}
+    <div class="sugestoes">${sugestoes.map(([v, t]) => `<button type="button" class="btn-sugestao press" data-acao="add-usar" data-g="${v}">${t}</button>`).join('')}</div>
     <button type="button" class="btn-confirmar press" data-acao="add-confirmar" id="add-cta">
-      <span class="l1">Adicionar ${meal ? artigo(meal.name) + ' ' + esc(minuscula(meal.name)) : ''}</span><span class="l2 num" id="add-delta"></span></button>`;
+      <span class="l1" id="add-cta-l1">Adicionar</span><span class="l2 num" id="add-delta"></span></button>
+  </div>`;
+  sheet.classList.add('com-painel');
+  if (!jaAberto) { painel.getBoundingClientRect(); painel.classList.add('is-aberto'); }
+  else if (!semMovimento()) $('.painel-conteudo', painel).animate([{ opacity: 0.4 }, { opacity: 1 }], { duration: 160, easing: 'ease-out' });
+  posicionarRegua('add-regua', g);
   atualizarAddResultado();
 }
 
-/** Resultado ao vivo enquanto digita o peso da balança. */
+/** Resultado ao vivo enquanto a régua roda ou o peso é digitado. */
 function atualizarAddResultado() {
   const a = estado.add;
   const f = derivados().alimentos.get(a.foodId);
@@ -1952,13 +1962,14 @@ function atualizarAddResultado() {
   const g = Math.max(0, num(a.gramas) || 0);
   const v = R.macrosDoItem(g, f);
   $('#add-kcal').textContent = fmt.int(v.kcal);
-  $('#add-p').textContent = `P ${fmt.ate1(v.p)} g`;
-  $('#add-c').textContent = `C ${fmt.ate1(v.c)} g`;
-  $('#add-g').textContent = `G ${fmt.ate1(v.g)} g`;
+  $('#add-p').textContent = `${fmt.ate1(v.p)} g`;
+  $('#add-c').textContent = `${fmt.ate1(v.c)} g`;
+  $('#add-g').textContent = `${fmt.ate1(v.g)} g`;
   const meal = derivados().refeicoes.get(a.mealId);
   const antesMeal = R.somarItens(itensDaRefeicao(a.data, a.mealId)).kcal;
   const dia = totaisDo(a.data).kcal;
-  $('#add-delta').textContent = `${meal ? curto(meal.name) : 'Refeição'}: ${fmt.int(antesMeal)} → ${fmt.int(antesMeal + v.kcal)} kcal · dia: ${fmt.int(dia + v.kcal)} de ${fmt.int(metaKcalEm(a.data))}`;
+  $('#add-cta-l1').textContent = `Adicionar ${fmt.ate1(g)} g · ${fmt.int(v.kcal)} kcal`;
+  $('#add-delta').textContent = `${meal ? curto(meal.name) : 'Refeição'} ${fmt.int(antesMeal)} → ${fmt.int(antesMeal + v.kcal)} · dia ${fmt.int(dia + v.kcal)} de ${fmt.int(metaKcalEm(a.data))} kcal`;
   $('#add-cta').disabled = !(g > 0);
 }
 
@@ -1978,12 +1989,87 @@ function confirmarAdd() {
   gravarLinha('foods', { ...f, last_grams: arred(g, 1), use_count: (num(f.use_count) || 0) + 1 });
   processarFila();
   vibrar(10);
-  const meal = derivados().refeicoes.get(a.mealId);
-  fecharSheet();
+  // Fica no sheet: o item aparece em "Nesta refeição" e a busca volta para o começo.
+  a.foodId = null; a.busca = ''; a.novoItem = entrada.id;
+  $('#add-busca').value = '';
+  renderAddPainel();
+  renderAddLista();
+  $('#add-lista').scrollTo({ top: 0, behavior: semMovimento() ? 'auto' : 'smooth' });
   renderTelaAtual();
-  aviso(`${f.name} ${artigo(meal ? meal.name : 'o')} ${meal ? minuscula(meal.name) : ''}`.trim(), {
+  aviso(`${f.name} · ${fmt.int(R.macrosDoItem(g, f).kcal)} kcal`, {
     acao: 'Desfazer',
-    fn: () => { apagarLinha('meal_entries', entrada.id); processarFila(); renderTelaAtual(); },
+    fn: () => { apagarLinha('meal_entries', entrada.id); processarFila(); renderTelaAtual(); if (estado.add && sheetAtual === $('#sheet-add')) renderAddLista(); },
+  });
+}
+
+/* ---------- Régua (rolar com o dedo) ----------
+   Rolagem nativa, com inércia; a agulha fica no centro e, ao parar, alinha no tracinho.
+   Usada no peso (0,1 kg) e nas gramas do alimento (1 g). */
+
+const REGUAS = {};
+
+function reguaHTML(id, cfg) {
+  const r = { ...cfg, prog: false, ultimo: null, timer: 0 };
+  REGUAS[id] = r;
+  const passos = Math.round((r.max - r.min) / r.passo);
+  let rotulos = '';
+  for (let i = 0; i <= passos; i += r.rotuloCada) rotulos += `<span class="rp-rotulo num" style="left:${i * r.px}px">${r.fmtRotulo(arred(r.min + i * r.passo, 2))}</span>`;
+  const v = cfg.valor;
+  return `<div class="regua-peso" style="--rp-px:${r.px}px;--rp-maior:${r.maior}">
+    <div class="rp-rolagem" id="${id}" role="slider" tabindex="0" aria-label="${r.rotulo}"
+      aria-valuemin="${r.min}" aria-valuemax="${r.max}" aria-valuenow="${v || ''}" aria-valuetext="${v ? fmt.ate1(v) + ' ' + r.unidade : ''}">
+      <div class="rp-faixa"><div class="rp-marcas" style="width:${passos * r.px + 1}px">${rotulos}</div></div>
+    </div>
+    <span class="rp-agulha" aria-hidden="true"></span>
+  </div>`;
+}
+
+/** Leva a régua até um valor sem contar como mexida do usuário. */
+function posicionarRegua(id, valor, suave = false) {
+  const rol = document.getElementById(id);
+  const r = REGUAS[id];
+  if (!rol || !r || valor === null || valor === undefined || Number.isNaN(valor)) return;
+  const idx = Math.round((Math.max(r.min, Math.min(r.max, valor)) - r.min) / r.passo);
+  r.prog = true;
+  r.ultimo = idx;
+  rol.scrollTo({ left: idx * r.px, behavior: suave && !semMovimento() ? 'smooth' : 'auto' });
+}
+
+function ligarReguas() {
+  const deUsuario = (e) => {
+    const rol = e.target.closest && e.target.closest('.rp-rolagem');
+    if (rol && REGUAS[rol.id]) REGUAS[rol.id].prog = false;
+  };
+  document.addEventListener('pointerdown', deUsuario, true);
+  document.addEventListener('touchstart', deUsuario, { capture: true, passive: true });
+  document.addEventListener('wheel', deUsuario, { capture: true, passive: true });
+  document.addEventListener('scroll', (e) => {
+    const rol = e.target;
+    const r = rol && rol.id && REGUAS[rol.id];
+    if (!r || !rol.classList || !rol.classList.contains('rp-rolagem')) return;
+    const idx = Math.round(rol.scrollLeft / r.px);
+    if (!r.prog && idx !== r.ultimo) {
+      r.ultimo = idx;
+      const v = arred(r.min + idx * r.passo, 2);
+      rol.setAttribute('aria-valuenow', String(v));
+      rol.setAttribute('aria-valuetext', `${fmt.ate1(v)} ${r.unidade}`);
+      r.onChange(v);
+      if (idx % (r.maior * (r.vibrarCada || 1)) === 0) vibrar(4);   // só nos tracinhos maiores
+    }
+    clearTimeout(r.timer);
+    r.timer = setTimeout(() => {   // parou: encaixa no tracinho
+      const alvo = Math.round(rol.scrollLeft / r.px) * r.px;
+      if (Math.abs(rol.scrollLeft - alvo) > 0.5) { r.prog = true; rol.scrollTo({ left: alvo, behavior: 'smooth' }); }
+    }, 120);
+  }, { capture: true, passive: true });   // scroll não borbulha: escuta na captura
+  document.addEventListener('keydown', (e) => {
+    const r = e.target && e.target.id && REGUAS[e.target.id];
+    if (!r || (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight')) return;
+    e.preventDefault();
+    const atual = r.min + (r.ultimo || 0) * r.passo;
+    const v = arred(Math.max(r.min, Math.min(r.max, atual + (e.key === 'ArrowRight' ? r.passo : -r.passo))), 2);
+    r.onChange(v);
+    posicionarRegua(e.target.id, v, true);
   });
 }
 
@@ -1997,7 +2083,6 @@ function renderRefeicao() {
   const meal = derivados().refeicoes.get(r.mealId);
   const nome = nomeRefeicao(r.mealId);
   const real = horaReal(itens);
-  const sugerido = meal && meal.default_time;
   const ed = estado.editandoItens;
   const linhas = itens.map((e) => {
     const v = R.macrosDoItem(e.grams, e);
@@ -2005,71 +2090,146 @@ function renderRefeicao() {
       <div class="item-apagar-fundo" aria-hidden="true">Apagar</div>
       <div class="item-linha" data-deslizar>
         <div class="il-texto"><label class="il-nome" for="item-${e.id}">${esc(e.food_name || 'Alimento')}</label>
-          <span class="il-sub num" data-r="macros">P ${fmt.ate1(v.p)} · C ${fmt.ate1(v.c)} · G ${fmt.ate1(v.g)}</span></div>
-        <div class="campo campo-g"><input id="item-${e.id}" class="num" type="text" inputmode="decimal" enterkeyhint="done"
-          autocomplete="off" value="${paraCampo(num(e.grams))}" data-campo="item-gramas" data-muda="item-gramas" data-id="${e.id}" data-seleciona>
-          <span class="unidade">g</span></div>
-        <span class="il-kcal num" data-r="kcal">${fmt.int(v.kcal)}</span>
+          <span class="il-macros num" data-r="macros">${macrosPilulasHTML(v)}</span></div>
+        <div class="il-dir">
+          <span class="il-kcal num"><span data-r="kcal">${fmt.int(v.kcal)}</span><small> kcal</small></span>
+          <div class="campo campo-g"><input id="item-${e.id}" class="num" type="text" inputmode="decimal" enterkeyhint="done"
+            autocomplete="off" value="${paraCampo(num(e.grams))}" data-campo="item-gramas" data-muda="item-gramas" data-id="${e.id}" data-seleciona>
+            <span class="unidade">g</span></div>
+        </div>
         ${ed ? `<button type="button" class="btn-lixo press" data-acao="item-apagar" data-id="${e.id}" aria-label="Apagar ${esc(e.food_name || 'item')}">${ic(P.lixo, 18)}</button>` : ''}
       </div></div>`;
   }).join('');
-  const art = artigo(nome);
   el.innerHTML = `
     <div class="barra-topo">
       <button type="button" class="btn-circ press" data-acao="voltar" aria-label="Voltar">${ic(P.voltar, 20, 2.2)}</button>
       <button type="button" class="btn-circ press" data-acao="refeicao-editar" aria-pressed="${ed}" aria-label="${ed ? 'Concluir edição' : 'Mais opções da refeição'}">${ed ? ic(P.check, 20, 2.4) : PONTOS}</button>
     </div>
     <header class="cabecalho cabecalho-pilha">
-      <p class="sobretitulo num">${dataMedia(r.data)}</p>
+      <p class="sobretitulo num">${dataMedia(r.data)}${real ? ' · ' + real : ''}</p>
       <h1 class="titulo">${esc(nome)}</h1>
     </header>
-    ${horarioRefeicaoHTML(real, sugerido, !!itens.length)}
     <section class="cartao total-refeicao" aria-label="Total da refeição" id="ref-total"></section>
     <div class="itens-titulo"><h2>${itens.length} ${itens.length === 1 ? 'alimento' : 'alimentos'}</h2>
       <span class="cc-hint">${ed ? 'toque na lixeira para apagar' : 'toque no peso para corrigir'}</span></div>
     ${itens.length ? `<section class="itens">${linhas}</section>` : '<div class="cartao"><p class="texto-14">Nenhum alimento nesta refeição ainda.</p></div>'}
-    ${r.mealId !== OUTROS ? `<button type="button" class="btn-tracejado press" data-acao="abrir-add" data-meal="${r.mealId}">${ic(P.mais, 16, 2.4)}Adicionar alimento ${art} ${esc(minuscula(nome))}</button>` : ''}
-    <p class="nota-rodape">Cada peso fica salvo e volta como sugestão da próxima vez que você adicionar esse alimento. Deslize um item para a esquerda para apagar.</p>`;
+    ${r.mealId !== OUTROS ? `<button type="button" class="btn-add-alimento press" data-acao="abrir-add" data-meal="${r.mealId}">${ic(P.mais, 18, 2.4)}Adicionar alimento</button>` : ''}
+    <p class="nota-rodape">Toque no peso para corrigir. Deslize um item para a esquerda para apagar.</p>`;
   atualizarTotalRefeicao();
 }
 
-/** Horário real (editável) ao lado do sugerido. Sem itens, só há a sugestão. */
-function horarioRefeicaoHTML(real, sugerido, temItens) {
-  const salvo = estado.horaSalva && estado.horaSalva === real;
-  estado.horaSalva = null;
-  if (!temItens) {
-    return sugerido ? `<div class="horario"><div class="hr-bloco"><span class="rotulo-12">Horário sugerido</span>
-      <span class="hr-valor is-sugerido num">${sugerido}</span></div>
-      <span class="cc-hint">O horário real fica salvo quando você adicionar o primeiro alimento.</span></div>` : '';
-  }
-  return `<div class="horario">
-    <label class="hr-bloco hr-editar press${salvo ? ' is-salvo' : ''}" for="ref-hora">
-      <span class="rotulo-12">Horário real</span>
-      <span class="hr-linha"><span class="hr-valor num">${real}</span><span class="hr-alterar">${ic(P.relogio, 14, 2)}Alterar</span></span>
-      <input id="ref-hora" class="hr-input" type="time" value="${real}" data-muda="ref-hora" data-acao="ref-hora-abrir" aria-label="Alterar o horário real da refeição">
-    </label>
-    ${sugerido ? `<div class="hr-bloco"><span class="rotulo-12">Sugerido</span><span class="hr-valor is-sugerido num">${sugerido}</span></div>` : ''}
-  </div>`;
+/** P, C e G de um item em pílulas coloridas. */
+function macrosPilulasHTML(v) {
+  return `<span class="mp mp-prot">P ${fmt.ate1(v.p)}</span><span class="mp mp-carb">C ${fmt.ate1(v.c)}</span><span class="mp mp-gord">G ${fmt.ate1(v.g)}</span>`;
 }
 
 /**
- * Salva o horário real: desloca o created_at de todos os itens da refeição pela mesma
+ * Muda o horário real: desloca o created_at de todos os itens da refeição pela mesma
  * diferença, para o primeiro cair no horário escolhido e a ordem dos itens ficar igual.
  */
-function salvarHoraRefeicao(input) {
-  const r = estado.refeicao;
-  const v = String(input.value || '').slice(0, 5);
-  if (!r || !/^\d{2}:\d{2}$/.test(v)) return;
-  const itens = itensDaRefeicao(r.data, r.mealId);
+function moverHoraRefeicao(data, mealId, v) {
+  const itens = itensDaRefeicao(data, mealId);
   if (!itens.length || horaReal(itens) === v) return;
-  const alvo = new Date(`${r.data}T${v}:00-03:00`).getTime();   // São Paulo, sem horário de verão
+  const alvo = new Date(`${data}T${v}:00-03:00`).getTime();   // São Paulo, sem horário de verão
   const delta = alvo - new Date(itens[0].created_at).getTime();
   itens.forEach((e) => gravarLinha('meal_entries', { ...e, created_at: new Date(new Date(e.created_at).getTime() + delta).toISOString() }));
   processarFila();
-  vibrar(8);
-  estado.horaSalva = v;
-  renderRefeicao();
-  aviso(`Horário salvo: ${v}`);
+}
+
+/** Apaga todos os itens de uma refeição no dia, com desfazer. */
+function apagarRefeicao(data, mealId) {
+  const itens = itensDaRefeicao(data, mealId).slice();
+  if (!itens.length) return;
+  itens.forEach((e) => apagarLinha('meal_entries', e.id));
+  processarFila();
+  vibrar(10);
+  aviso(`${nomeRefeicao(mealId)} apagada`, {
+    acao: 'Desfazer',
+    fn: () => { itens.forEach((e) => gravarLinha('meal_entries', e)); processarFila(); renderTelaAtual(); },
+  });
+}
+
+/** Menu do cartão (segurar): com alimentos, muda o horário real ou apaga; vazio, muda o sugerido. */
+function abrirMenuRefeicao(mealId, data) {
+  const itens = itensDaRefeicao(data, mealId);
+  const meal = derivados().refeicoes.get(mealId);
+  const nome = nomeRefeicao(mealId);
+  const dia = data === R.hojeSP() ? 'Hoje' : dataMedia(data);
+  const abrir = `<button type="button" class="btn-claro press" data-acao="menu-abrir-refeicao" data-meal="${mealId}" data-data="${data}">${itens.length ? 'Abrir e editar alimentos' : 'Adicionar alimentos'}</button>`;
+  if (itens.length) {
+    const t = R.somarItens(itens);
+    abrirEditor({
+      titulo: nome,
+      sub: `${dia} · ${fmt.int(t.kcal)} kcal · ${itens.length} ${itens.length === 1 ? 'alimento' : 'alimentos'}`,
+      campos: [{ k: 'hora', rotulo: 'Horário', dica: 'quando você comeu', tipo: 'time', valor: horaReal(itens) }],
+      html: abrir,
+      salvar: (v) => {
+        if (!/^\d{2}:\d{2}/.test(v.hora)) return 'Escolha o horário.';
+        moverHoraRefeicao(data, mealId, v.hora.slice(0, 5));
+        aviso(`${nome} às ${v.hora.slice(0, 5)}`);
+        return null;
+      },
+      apagar: { rotulo: 'Apagar refeição', perigo: true, fn: () => apagarRefeicao(data, mealId) },
+    });
+  } else if (meal) {
+    abrirEditor({
+      titulo: nome,
+      sub: `${dia} · ainda sem alimentos`,
+      campos: [{ k: 'hora', rotulo: 'Horário sugerido', dica: 'vale para todos os dias', tipo: 'time', valor: meal.default_time }],
+      html: abrir,
+      salvar: (v) => {
+        if (!/^\d{2}:\d{2}/.test(v.hora)) return 'Escolha o horário.';
+        gravarLinha('meal_types', { ...meal, default_time: v.hora.slice(0, 5) });
+        processarFila();
+        return null;
+      },
+    });
+  }
+}
+
+/* Segurar um cartão abre o menu. O cartão afunda enquanto o dedo segura (o tempo do
+   gesto é deliberado); mexer o dedo (rolar a linha) cancela. */
+const SEGURAR_MS = 480;
+function ligarSegurarCartoes() {
+  const raiz = $('#hoje');
+  let s = null;
+  let bloquear = false;
+  const cancelar = () => {
+    if (!s) return;
+    clearTimeout(s.t);
+    s.c.classList.remove('is-segurando');
+    s = null;
+  };
+  const disparar = (c) => {
+    bloquear = true;   // até o dedo soltar (o clique vem logo depois do pointerup)
+    vibrar(12);
+    abrirMenuRefeicao(c.dataset.meal, c.dataset.data);
+  };
+  raiz.addEventListener('pointerdown', (e) => {
+    const c = e.target.closest('.lt-cartao');
+    if (!c || e.button > 0) return;
+    cancelar();
+    s = { c, id: e.pointerId, x: e.clientX, y: e.clientY };
+    c.classList.add('is-segurando');
+    s.t = setTimeout(() => { const alvo = s && s.c; cancelar(); if (alvo) disparar(alvo); }, SEGURAR_MS);
+  });
+  raiz.addEventListener('pointermove', (e) => {
+    if (s && e.pointerId === s.id && Math.hypot(e.clientX - s.x, e.clientY - s.y) > 8) cancelar();
+  });
+  const soltar = () => { cancelar(); if (bloquear) setTimeout(() => { bloquear = false; }, 60); };
+  document.addEventListener('pointerup', soltar, true);
+  document.addEventListener('pointercancel', soltar, true);
+  // Botão direito / toque longo do Android chegam como contextmenu.
+  raiz.addEventListener('contextmenu', (e) => {
+    const c = e.target.closest('.lt-cartao');
+    if (!c) return;
+    e.preventDefault();
+    if (bloquear) return;
+    cancelar();
+    disparar(c);
+  });
+  // O toque que abriu o menu não vale como clique no cartão.
+  raiz.addEventListener('click', (e) => { if (bloquear && e.target.closest('.lt-cartao')) { e.stopPropagation(); e.preventDefault(); } }, true);
 }
 
 /** Totais recalculados a cada tecla (sem animação). */
@@ -2104,7 +2264,7 @@ function editarGramasItem(input, enviar) {
   gravarCache();
   const linha = input.closest('.item-linha');
   const v = R.macrosDoItem(e.grams, e);
-  $('[data-r="macros"]', linha).textContent = `P ${fmt.ate1(v.p)} · C ${fmt.ate1(v.c)} · G ${fmt.ate1(v.g)}`;
+  $('[data-r="macros"]', linha).innerHTML = macrosPilulasHTML(v);
   $('[data-r="kcal"]', linha).textContent = fmt.int(v.kcal);
   atualizarTotalRefeicao();
   if (enviar) {
@@ -2209,7 +2369,7 @@ function renderListaAlimentos() {
     const usos = porUso ? ` · ${num(f.use_count) || 0}×` : '';
     return `<button type="button" class="linha-alimento" data-acao="editar-alimento" data-id="${f.id}">
       <span class="ia-texto"><span class="ia-nome">${esc(f.name)}</span>
-        <span class="ia-sub num">${un}P ${fmt.ate1(num(f.protein_100g) || 0)} · C ${fmt.ate1(num(f.carb_100g) || 0)} · G ${fmt.ate1(num(f.fat_100g) || 0)}${usos}</span></span>
+        <span class="ia-sub num">${un}<span class="t-prot">P ${fmt.ate1(num(f.protein_100g) || 0)}</span> · <span class="t-carb">C ${fmt.ate1(num(f.carb_100g) || 0)}</span> · <span class="t-gord">G ${fmt.ate1(num(f.fat_100g) || 0)}</span>${usos}</span></span>
       <span class="la-kcal num">${fmt.int(num(f.kcal_100g) || 0)} <small>kcal</small></span>${ic(P.avancar, 16, 2.2, ' class="chevron"')}</button>`;
   }).join('');
   const t = estado.alimentos.busca.trim();
@@ -3119,10 +3279,11 @@ function abrirEditor(cfgEditor) {
         value="${esc(f.valor == null ? '' : f.valor)}" ${f.tipo === 'decimal' || f.tipo === 'int' ? 'data-seleciona' : ''}>${f.sufixo ? `<span class="unidade">${f.sufixo}</span>` : ''}</div></div>`;
   }).join('');
   $('#editor-corpo').innerHTML = `
+    ${cfgEditor.sub ? `<p class="editor-sub num">${cfgEditor.sub}</p>` : ''}
     ${campos ? `<div class="cartao-20">${campos}</div>` : ''}
     ${cfgEditor.html || ''}
     ${cfgEditor.salvar ? '<button type="submit" class="btn-principal press">Salvar</button>' : ''}
-    ${cfgEditor.apagar ? `<button type="button" class="btn-texto press" data-acao="editor-apagar">${cfgEditor.apagar.rotulo}</button>` : ''}`;
+    ${cfgEditor.apagar ? `<button type="button" class="btn-texto press${cfgEditor.apagar.perigo ? ' is-perigo' : ''}" data-acao="editor-apagar">${cfgEditor.apagar.rotulo}</button>` : ''}`;
   abrirSheet($('#sheet-editor'));
 }
 
@@ -4086,8 +4247,10 @@ const ACOES = {
     irPara(el.dataset.tela);
   },
   voltar: () => voltar(),
-  // No computador o campo de hora não abre o seletor sozinho.
-  'ref-hora-abrir': (el) => { try { if (el.showPicker) el.showPicker(); } catch (e) { /* já aberto ou sem suporte */ } },
+  'menu-abrir-refeicao': (el) => {
+    const { meal, data } = el.dataset;
+    trocarSheetPorTela('refeicao', { mealId: meal, data });
+  },
   'login-modo': (el) => trocarModoLogin(el.dataset.modo),
   'login-reenviar': () => reenviarLogin(),
   sync: () => {
@@ -4124,30 +4287,31 @@ const ACOES = {
 
   'add-refeicao': (el) => {
     estado.add.mealId = el.dataset.meal;
-    $$('#add-refeicoes button').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.meal === estado.add.mealId)));
-    renderAddLista(); renderAddPainel();
+    renderAdd();
   },
   'add-escolher': (el) => {
-    const a = estado.add;
-    if (a.foodId !== el.dataset.id) {
-      a.foodId = el.dataset.id;
-      a.gramas = gramasSugeridas(derivados().alimentos.get(a.foodId));
-    }
-    $$('#add-lista .item-alimento').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.id === a.foodId)));
-    renderAddPainel();
-    vibrar(5);
+    const f = derivados().alimentos.get(el.dataset.id);
+    if (f) escolherNoAdd(f);
   },
-  'add-passo': (el) => {
-    const a = estado.add;
-    a.gramas = paraCampo(Math.max(0, Math.round((num(a.gramas) || 0) + Number(el.dataset.passo))));
-    $('#add-gramas').value = a.gramas;
-    atualizarAddResultado();
-    vibrar(5);
-  },
+  'add-soltar': () => { estado.add.foodId = null; renderAddPainel(); $$('#add-lista .ali[data-id]').forEach((b) => b.setAttribute('aria-pressed', 'false')); },
   'add-usar': (el) => {
-    estado.add.gramas = paraCampo(Number(el.dataset.g));
+    const g = Number(el.dataset.g);
+    estado.add.gramas = paraCampo(g);
     $('#add-gramas').value = estado.add.gramas;
     atualizarAddResultado();
+    posicionarRegua('add-regua', g, true);
+  },
+  'add-tirar': (el) => {
+    const e = apagarLinha('meal_entries', el.dataset.id);
+    if (!e) return;
+    processarFila();
+    vibrar(8);
+    renderAddLista();
+    renderTelaAtual();
+    aviso(`${e.food_name || 'Item'} tirado`, {
+      acao: 'Desfazer',
+      fn: () => { gravarLinha('meal_entries', e); processarFila(); renderTelaAtual(); if (sheetAtual === $('#sheet-add')) renderAddLista(); },
+    });
   },
   'add-confirmar': () => confirmarAdd(),
   'add-novo': () => {
@@ -4244,7 +4408,8 @@ const CAMPOS = {
     estado.peso.tocado = true;
     $('#peso-nota').textContent = notaPeso();
     const n = num(el.value);
-    if (n !== null && n >= regua.min && n <= regua.max) posicionarRegua(true);   // meio-digitado ("7") não puxa a régua
+    const r = REGUAS['peso-regua'];
+    if (n !== null && r && n >= r.min && n <= r.max) posicionarRegua('peso-regua', n, true);   // meio-digitado ("7") não puxa a régua
   },
   'peso-kout': (el) => {
     el.value = el.value.replace(/\D/g, '').slice(0, 5);
@@ -4253,7 +4418,7 @@ const CAMPOS = {
   },
   'peso-nota': (el) => { estado.peso.nota = el.value; },
   'add-busca': (el) => { estado.add.busca = el.value.slice(0, 40); renderAddLista(); },
-  'add-gramas': (el) => { el.value = limparNum(el.value, 5); estado.add.gramas = el.value; atualizarAddResultado(); },
+  'add-gramas': (el) => { el.value = limparNum(el.value, 5); estado.add.gramas = el.value; atualizarAddResultado(); const n = num(el.value); if (n !== null) posicionarRegua('add-regua', n, true); },
   'item-gramas': (el) => editarGramasItem(el, false),
   'alimentos-busca': (el) => { estado.alimentos.busca = el.value.slice(0, 40); renderListaAlimentos(); },
   al: (el) => {
@@ -4272,7 +4437,6 @@ const CAMPOS = {
 };
 
 const MUDANCAS = {
-  'ref-hora': (el) => salvarHoraRefeicao(el),
   'peso-manual': (el) => {
     estado.peso.manual = el.checked;
     if (el.checked && !estado.peso.kout) { const g = garminTotal(logDo(estado.peso.data)); if (g) estado.peso.kout = String(Math.round(g)); }
@@ -4336,7 +4500,8 @@ function ligarEventos() {
   ['#sheet-peso', '#sheet-add', '#sheet-editor'].forEach((s) => ligarArraste($(s)));
   ligarDeslizarItens();
   ligarDeslizarEnergia();
-  ligarReguaPeso();
+  ligarReguas();
+  ligarSegurarCartoes();
   if (window.visualViewport) {
     visualViewport.addEventListener('resize', ajustarAoTeclado);
     visualViewport.addEventListener('scroll', ajustarAoTeclado);
