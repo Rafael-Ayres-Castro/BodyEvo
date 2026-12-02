@@ -150,6 +150,8 @@
   --base-segura: max(30px, calc(env(safe-area-inset-bottom) + 12px));
 
   /* Movimento */
+  --lt-altura: 184px;                /* linha do tempo: altura de cada dia */
+  --lt-trilho-y: 72px;               /* e a altura do trilho */
   --col-hora: 52px;                  /* coluna do horário nas refeições */
   --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
   --ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
@@ -599,27 +601,6 @@ body.com-sheet #palco { transform: translateY(12px) scale(0.92); border-radius: 
 .link-login { font: inherit; font-weight: 700; color: var(--violeta); padding: 10px 4px; margin: -10px -4px; }
 
 /* 6b. Hoje */
-.dias { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 6px; }
-.dia {
-  width: 100%; display: flex; flex-direction: column; align-items: center; gap: 6px;
-  padding: 8px 0; border-radius: var(--r-20); background: var(--cartao-vidro);
-}
-.dia-nome { font-size: 12px; font-weight: 600; color: var(--texto-2); letter-spacing: 0.01em; }
-.dia-num {
-  position: relative; width: 34px; height: 34px; border-radius: 17px;
-  background: var(--cartao); display: flex; align-items: center; justify-content: center;
-  font-size: 15px; font-weight: 700;
-}
-.dia-num .marca-peso {
-  position: absolute; top: -1px; right: -1px; width: 11px; height: 11px; border-radius: 6px;
-  background: var(--violeta); border: 2px solid var(--cartao);
-}
-.dia.sem-peso .dia-num { background: transparent; border: 1.5px dashed var(--tracejado-2); color: var(--texto-2); }
-.dia.is-sel { background: var(--cartao); box-shadow: var(--sombra-dia); }
-.dia.is-sel .dia-nome { font-weight: 700; color: var(--texto); }
-.dia.is-hoje .dia-num { background: var(--violeta); color: var(--branco); border: 0; }
-.dia.is-hoje .marca-peso { display: none; }
-.dia.is-futuro { opacity: 0.4; }
 
 .energia-topo { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .energia-titulo { display: flex; align-items: center; gap: 10px; }
@@ -677,27 +658,50 @@ body.com-sheet #palco { transform: translateY(12px) scale(0.92); border-radius: 
 .ref-tempo.is-real .rt-hora { color: var(--texto); font-weight: 800; }
 .ref-tempo.is-real .rt-legenda { color: var(--ok); }
 
-/* Mini linha do tempo do dia */
-.linha-tempo { background: var(--cartao); border-radius: var(--r-22); box-shadow: var(--sombra-leve); padding: 30px 24px 12px; }
-.lt-trilho { position: relative; height: 4px; border-radius: 2px; background: var(--segmento); margin-bottom: 44px; }
-.lt-feito { position: absolute; inset: 0; border-radius: 2px; background: var(--violeta-ponto); transform-origin: left center; }
-.lt-agora { position: absolute; top: -8px; width: 2px; height: 20px; margin-left: -1px; border-radius: 1px; background: var(--violeta); }
+/* Linha do tempo: rola para os lados pelos dias (1 h = 46 px, em app.js) */
+.linha-tempo { background: var(--cartao); border-radius: var(--r-22); box-shadow: var(--sombra-leve); padding-bottom: 10px; overflow: hidden; }
+.lt-rolagem {
+  overflow-x: auto; overflow-y: hidden; overscroll-behavior-x: contain; -webkit-overflow-scrolling: touch; scrollbar-width: none;
+  /* bordas esmaecidas: avisam que há mais dia para os lados */
+  -webkit-mask-image: linear-gradient(to right, transparent, #000 18px, #000 calc(100% - 18px), transparent);
+          mask-image: linear-gradient(to right, transparent, #000 18px, #000 calc(100% - 18px), transparent);
+}
+.lt-rolagem::-webkit-scrollbar { display: none; }
+.lt-faixa { display: flex; }
+.lt-dia { position: relative; flex: none; height: var(--lt-altura); box-shadow: inset 1px 0 0 var(--linha); }
+.lt-dia-rot { position: sticky; left: 0; width: max-content; display: flex; align-items: baseline; gap: 6px; padding: 12px 18px 0; }
+.lt-dia-nome { font-size: 14px; font-weight: 750; color: var(--texto-2); }
+.lt-dia-info { font-size: 12px; font-weight: 600; color: var(--icone-suave); }
+.lt-dia.is-sel .lt-dia-nome { color: var(--violeta-texto); }
+.lt-trilho { position: absolute; left: 0; right: 0; top: var(--lt-trilho-y); height: 4px; background: var(--segmento); }
+.lt-feito { position: absolute; inset: 0; background: var(--violeta-ponto); transform-origin: left center; }
+.lt-agora { position: absolute; top: -10px; width: 2px; height: 24px; margin-left: -1px; border-radius: 1px; background: var(--violeta); }
 .lt-agora-txt { position: absolute; bottom: calc(100% + 3px); left: 50%; transform: translateX(-50%); font-size: 11px; font-weight: 750; color: var(--violeta-texto); }
-.lt-pontos { position: absolute; inset: 0; list-style: none; margin: 0; padding: 0; }
-.lt-ponto { position: absolute; top: 50%; width: 0; height: 0; }
-.lt-alvo { position: absolute; left: -16px; top: -16px; width: 32px; height: 32px; border-radius: 16px; display: flex; align-items: center; justify-content: center; }
-.lt-bola { display: inline-block; width: 12px; height: 12px; border-radius: 6px; flex: none;
+.lt-pontos { position: absolute; left: 0; right: 0; top: calc(var(--lt-trilho-y) + 2px); height: 0; list-style: none; margin: 0; padding: 0; }
+.lt-ponto { position: absolute; top: 0; width: 0; height: 0; }
+.lt-alvo { position: absolute; left: -18px; top: -18px; width: 36px; height: 36px; border-radius: 18px; display: flex; align-items: center; justify-content: center; }
+.lt-bola { display: inline-block; width: 14px; height: 14px; border-radius: 7px; flex: none;
   background: var(--cartao); box-shadow: inset 0 0 0 2px var(--tracejado), 0 0 0 3px var(--cartao); }
 .is-real .lt-bola, .lt-bola.is-real { background: var(--violeta); box-shadow: 0 0 0 3px var(--cartao); }
-.lt-hora { position: absolute; top: 12px; left: 0; transform: translateX(-50%); white-space: nowrap;
-  font-size: 12px; font-weight: 600; color: var(--icone-suave); }
-.is-baixo .lt-hora { top: 28px; }
+.lt-rotulo { position: absolute; top: 16px; left: 0; transform: translateX(-50%); display: flex; flex-direction: column; align-items: center; white-space: nowrap; }
+.is-baixo .lt-rotulo { top: 52px; }
+.lt-hora { font-size: 13px; font-weight: 600; color: var(--icone-suave); }
+.lt-nome { font-size: 11px; font-weight: 600; color: var(--icone-suave); }
 .is-real .lt-hora { color: var(--texto); font-weight: 800; }
-.lt-pe { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 0 -12px;
-  font-size: 11px; font-weight: 650; color: var(--icone-suave); }
+.is-real .lt-nome { color: var(--texto-2); }
+.lt-marca { position: absolute; bottom: 6px; transform: translateX(-50%); font-size: 11px; font-weight: 600; color: var(--icone-suave); opacity: 0.7; }
+.lt-pe { display: flex; justify-content: center; padding: 2px 16px 0; font-size: 11px; font-weight: 650; color: var(--icone-suave); }
 .lt-legenda { display: inline-flex; align-items: center; gap: 5px; }
 .lt-legenda .lt-bola { width: 8px; height: 8px; border-radius: 4px; box-shadow: inset 0 0 0 1.5px var(--tracejado); }
 .lt-legenda .lt-bola.is-real { margin-left: 8px; box-shadow: none; }
+
+/* Energia do dia: deslizar para os lados troca o dia (o gesto é tratado em app.js) */
+.cartao-energia { touch-action: pan-y; will-change: transform; }
+.energia-titulo { min-width: 0; }
+.energia-titulo .h2-16 { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.energia-nav { display: flex; align-items: center; gap: 4px; flex: none; }
+.btn-seta { width: 32px; height: 32px; border-radius: 16px; background: var(--chip); color: var(--texto-5); display: flex; align-items: center; justify-content: center; }
+.btn-seta:disabled { opacity: 0.35; }
 
 .refeicao { display: flex; align-items: stretch; background: var(--cartao); border-radius: var(--r-22); box-shadow: var(--sombra-leve); }
 .refeicao.is-agora { box-shadow: var(--sombra-agora); }

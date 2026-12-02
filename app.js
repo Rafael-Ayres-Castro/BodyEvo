@@ -1162,19 +1162,6 @@ function renderHoje() {
   const pct = meta ? Math.round((tot.kcal / meta) * 100) : 0;
   const falta = meta - tot.kcal;
 
-  // Tira dos últimos 7 dias
-  const dias = [];
-  for (let i = 6; i >= 0; i--) {
-    const iso = R.somarDias(hoje, -i);
-    const p = partesData(iso);
-    const pesou = d.pesos[iso] !== undefined;
-    const cls = ['dia', 'press', iso === hoje ? 'is-hoje' : '', iso === data ? 'is-sel' : '', !pesou && iso !== hoje ? 'sem-peso' : ''].join(' ');
-    const rot = iso === hoje ? `Hoje, ${DIAS[p.dow].toLowerCase()} ${p.d}` : `${DIAS[p.dow]}, ${p.d} — ${pesou ? 'registrado' : 'sem pesagem'}`;
-    dias.push(`<li><button type="button" class="${cls}" data-acao="escolher-dia" data-data="${iso}" aria-pressed="${iso === data}" aria-label="${rot}"${iso === hoje ? ' aria-current="date"' : ''}>
-      <span class="dia-nome">${iso === hoje ? 'Hoje' : DIAS_CURTOS[p.dow]}</span>
-      <span class="dia-num num">${p.d}${pesou && iso !== hoje ? '<span class="marca-peso"></span>' : ''}</span></button></li>`);
-  }
-
   // Gasto: Garmin, manual ou pendente (fallback das 21:30)
   const pedirManual = ehHoje && cache.settings.manual_burn_fallback && gasto === null
     && R.minutos(R.horaSP()) >= R.minutos('21:30');
@@ -1228,7 +1215,6 @@ function renderHoje() {
       <button type="button" class="ref-mais press" data-acao="abrir-add" data-meal="${m.id}" aria-label="Adicionar alimento ${art} ${esc(minuscula(m.name))}"><span>${ic(P.mais, 18, 2.2)}</span></button>
     </div></div>`;
   }).join('');
-  const linhaDoTempo = linhaDoTempoHTML(data, lista, ehHoje);
 
   // Peso
   const peso = d.pesos[data];
@@ -1269,6 +1255,11 @@ function renderHoje() {
   const dica = textoParaFechar(tot, metas);
   const titulo = w >= 1 ? `Semana ${w} do bulking` : `Começa em ${diaMes(c.inicio)}`;
 
+  // A linha do tempo é refeita a cada render: guarda a rolagem para não pular.
+  const rolagemAntes = $('.lt-rolagem', el) ? $('.lt-rolagem', el).scrollLeft : null;
+  const entrada = estado.entradaEnergia || 0;
+  estado.entradaEnergia = 0;
+
   // Guarda os valores do anel e das barras para animar só a mudança (600 ms).
   const antes = el.dataset.data === data ? {
     anel: $('.anel-arco', el) && $('.anel-arco', el).getAttribute('stroke-dashoffset'),
@@ -1280,13 +1271,17 @@ function renderHoje() {
       <div class="linha-sobretitulo"><p class="sobretitulo">${dataLonga(data)}</p>${syncHTML()}</div>
       <h1 class="titulo">${titulo}</h1>
     </header>
-    <ol class="dias" aria-label="Últimos 7 dias">${dias.join('')}</ol>
 
-    <section class="cartao" aria-labelledby="energia-h">
+    <section class="cartao cartao-energia" id="energia" aria-labelledby="energia-h" aria-roledescription="carrossel de dias">
       <div class="energia-topo">
         <div class="energia-titulo"><span class="icone-32 icone-kcal">${ic(P.fogo, 18)}</span>
-          <h2 id="energia-h" class="h2-16">${ehHoje ? 'Energia de hoje' : 'Energia do dia'}</h2></div>
-        <button type="button" class="btn-chip press hit" data-acao="ir" data-tela="metas">Metas</button>
+          <h2 id="energia-h" class="h2-16">${ehHoje ? 'Energia de hoje' : `${DIAS_CURTOS[partesData(data).dow]}, ${diaMes(data)}`}</h2></div>
+        <div class="energia-nav">
+          <button type="button" class="btn-seta press hit" data-acao="dia-passo" data-passo="-1" aria-label="Dia anterior">${ic(P.voltar, 16, 2.4)}</button>
+          ${ehHoje ? '' : '<button type="button" class="btn-chip press hit" data-acao="dia-hoje">Hoje</button>'}
+          <button type="button" class="btn-seta press hit" data-acao="dia-passo" data-passo="1" aria-label="Próximo dia"${ehHoje ? ' disabled' : ''}>${ic(P.avancar, 16, 2.4)}</button>
+          <button type="button" class="btn-chip press hit" data-acao="ir" data-tela="metas">Metas</button>
+        </div>
       </div>
       <div class="energia-corpo">
         <div class="energia-esq">
@@ -1307,7 +1302,7 @@ function renderHoje() {
 
     <div class="secao-titulo"><h2 class="h2-20">Refeições</h2>
       <button type="button" class="link hit" data-acao="ir" data-tela="alimentos">Meus alimentos</button></div>
-    ${linhaDoTempo}
+    <div class="lt-slot"></div>
     <div class="refeicoes">${refeicoes}</div>
     <button type="button" class="btn-fantasma press" data-acao="aba" data-aba="ajustes">${ic(P.mais, 18, 2)}Refeição extra ou editar refeições</button>
 
@@ -1324,9 +1319,11 @@ function renderHoje() {
       <span class="cl-texto"><span class="cl-titulo">Fechar o dia</span><span class="cl-sub">${subFechar}</span></span>
       ${ic(P.avancar, 20, 2)}</button>`;
   el.dataset.data = data;
+  montarLinhaDoTempo(el, rolagemAntes);
   atualizarSync();
 
-  if (antes && antes.anel !== null) animarValores(el, antes);
+  if (entrada) entrarEnergia(entrada);
+  else if (antes && antes.anel !== null) animarValores(el, antes);
 }
 
 /** Horário real da refeição: o do primeiro item salvo (null se ainda não comeu). */
@@ -1334,46 +1331,190 @@ function horaReal(itens) {
   return itens.length && itens[0].created_at ? horaDe(itens[0].created_at) : null;
 }
 
-/**
- * Mini linha do tempo do dia: um ponto por refeição. Vazado = horário sugerido;
- * cheio = horário real registrado. Os rótulos alternam em duas linhas quando ficam perto.
- */
-function linhaDoTempoHTML(data, lista, ehHoje) {
-  const pontos = lista.map((m) => {
-    const itens = itensDaRefeicao(data, m.id);
+/* ---------- Linha do tempo (rolagem horizontal pelos dias) ----------
+   Cada dia ocupa a faixa das 4h às 24h. Vazado = horário sugerido (só hoje);
+   cheio = horário real. Rolar até outro dia escolhe esse dia na tela. */
+
+const LT_PX_HORA = 46;            // escala: 1 hora = 46 px
+const LT_INICIO = 4 * 60;         // o dia começa às 4h na linha
+const LT_DIA_PX = ((24 * 60 - LT_INICIO) / 60) * LT_PX_HORA;
+const LT_DIAS = 30;               // quantos dias para trás dá para rolar
+const lt = { programado: false, timer: 0 };
+
+function ltDias(hoje) {
+  let ini = R.somarDias(hoje, -LT_DIAS);
+  if (estado.data < ini) ini = estado.data;
+  const dias = [];
+  for (let d = ini; d <= hoje; d = R.somarDias(d, 1)) dias.push(d);
+  return dias;
+}
+
+const ltX = (min) => (Math.max(LT_INICIO, Math.min(24 * 60, min)) - LT_INICIO) / 60 * LT_PX_HORA;
+
+function ltDiaHTML(iso, hoje, sel) {
+  const ehHoje = iso === hoje;
+  const pontos = refeicoesDoDia(iso).map((m) => {
+    const itens = itensDaRefeicao(iso, m.id);
     const real = horaReal(itens);
-    const hora = real || m.default_time;
-    return hora ? { m, hora, real: !!real, min: R.minutos(hora), kcal: itens.length ? R.somarItens(itens).kcal : 0 } : null;
-  }).filter(Boolean).sort((a, b) => a.min - b.min);
-  if (!pontos.length) return '';
-  const agoraMin = ehHoje ? R.minutos(R.horaSP()) : null;
-  const extremos = pontos.map((p) => p.min).concat(agoraMin !== null ? [agoraMin] : []);
-  let ini = Math.floor(Math.min(...extremos) / 60) * 60;
-  let fim = Math.ceil((Math.max(...extremos) + 1) / 60) * 60;
-  if (fim - ini < 8 * 60) { const falta = 8 * 60 - (fim - ini); ini = Math.max(0, ini - Math.floor(falta / 120) * 60); fim = Math.min(24 * 60, ini + 8 * 60); }
-  const pos = (min) => ((min - ini) / (fim - ini)) * 100;
-  const ultimo = [-99, -99];
+    const hora = real || (ehHoje ? m.default_time : null);
+    return hora ? { m, hora, real: !!real, x: ltX(R.minutos(hora)), kcal: itens.length ? R.somarItens(itens).kcal : 0 } : null;
+  }).filter(Boolean).sort((a, b) => a.x - b.x);
+  const ultimo = [-999, -999];
   const marcas = pontos.map((p) => {
-    const x = pos(p.min);
-    const linha = x - ultimo[0] >= 13 ? 0 : 1;   // ~13% da largura cabe um "00:00"
-    ultimo[linha] = x;
+    const linha = p.x - ultimo[0] >= 62 ? 0 : 1;   // um rótulo tem ~56 px
+    ultimo[linha] = p.x;
     const rotulo = `${esc(p.m.name)}: ${p.real ? `registrada às ${p.hora}, ${fmt.int(p.kcal)} kcal` : `sugerida para ${p.hora}`}`;
-    const acao = p.real ? 'abrir-refeicao' : 'abrir-add';
-    return `<li class="lt-ponto${p.real ? ' is-real' : ''}${linha ? ' is-baixo' : ''}" style="left:${x.toFixed(2)}%">
-      <button type="button" class="lt-alvo press" data-acao="${acao}" data-meal="${p.m.id}" aria-label="${rotulo}"><span class="lt-bola"></span></button>
-      <span class="lt-hora num" aria-hidden="true">${p.hora}</span></li>`;
+    return `<li class="lt-ponto${p.real ? ' is-real' : ''}${linha ? ' is-baixo' : ''}" style="left:${p.x.toFixed(1)}px">
+      <button type="button" class="lt-alvo press" data-acao="${p.real ? 'abrir-refeicao' : 'abrir-add'}" data-meal="${p.m.id}" data-data="${iso}" aria-label="${rotulo}"><span class="lt-bola"></span></button>
+      <span class="lt-rotulo" aria-hidden="true"><span class="lt-hora num">${p.hora}</span><span class="lt-nome">${esc(curto(p.m.name))}</span></span></li>`;
   }).join('');
-  const feito = agoraMin !== null ? Math.max(0, Math.min(100, pos(agoraMin))) : null;
-  const h = (min) => `${Math.round(min / 60)}h`;
-  return `<section class="linha-tempo" aria-label="Linha do tempo das refeições">
-    <div class="lt-trilho">
-      ${feito !== null ? `<span class="lt-feito" style="transform:scaleX(${(feito / 100).toFixed(4)})"></span>
-        <span class="lt-agora" style="left:${feito.toFixed(2)}%"><span class="lt-agora-txt">agora</span></span>` : ''}
-      <ol class="lt-pontos">${marcas}</ol>
-    </div>
-    <div class="lt-pe num" aria-hidden="true"><span>${h(ini)}</span>
-      <span class="lt-legenda"><span class="lt-bola"></span>sugerido<span class="lt-bola is-real"></span>registrado</span><span>${h(fim)}</span></div>
+  const marcasHora = [6, 9, 12, 15, 18, 21].map((h) => `<span class="lt-marca num" style="left:${ltX(h * 60)}px">${h}h</span>`).join('');
+  let agora = '';
+  if (ehHoje) {
+    const x = ltX(R.minutos(R.horaSP()));
+    agora = `<span class="lt-feito" style="transform:scaleX(${(x / LT_DIA_PX).toFixed(4)})"></span>
+      <span class="lt-agora" style="left:${x.toFixed(1)}px"><span class="lt-agora-txt">agora</span></span>`;
+  }
+  const tot = totaisDo(iso).kcal;
+  const peso = derivados().pesos[iso];
+  const p = partesData(iso);
+  const info = [tot ? `${fmt.int(tot)} kcal` : '', peso !== undefined ? `${fmt.d1(peso)} kg` : ''].filter(Boolean).join(' · ');
+  return `<section class="lt-dia${iso === sel ? ' is-sel' : ''}" data-dia="${iso}" style="width:${LT_DIA_PX}px" aria-label="${dataLonga(iso)}">
+    <header class="lt-dia-rot"><span class="lt-dia-nome">${ehHoje ? 'Hoje' : `${DIAS_CURTOS[p.dow]}, ${diaMes(iso)}`}</span>${info ? `<span class="lt-dia-info num">${info}</span>` : ''}</header>
+    <div class="lt-trilho">${agora}</div>
+    ${marcasHora}
+    <ol class="lt-pontos">${marcas}</ol>
   </section>`;
+}
+
+/** Posição (px) que deve ficar no centro para mostrar um dia: agora, ou o meio das refeições. */
+function ltCentroDe(iso, hoje, dias) {
+  const i = dias.indexOf(iso);
+  let min = 13 * 60;
+  if (iso === hoje) min = R.minutos(R.horaSP());
+  else {
+    const hs = entradasDo(iso).map((e) => horaDe(e.created_at)).filter(Boolean).map(R.minutos);
+    if (hs.length) min = (Math.min(...hs) + Math.max(...hs)) / 2;
+  }
+  return i * LT_DIA_PX + ltX(min);
+}
+
+function montarLinhaDoTempo(el, rolagemAntes) {
+  const slot = $('.lt-slot', el);
+  if (!slot) return;
+  const hoje = R.hojeSP();
+  const dias = ltDias(hoje);
+  slot.outerHTML = `<section class="linha-tempo" aria-label="Linha do tempo das refeições. Role para os lados para ver outros dias.">
+    <div class="lt-rolagem"><div class="lt-faixa" style="width:${dias.length * LT_DIA_PX}px">${dias.map((d) => ltDiaHTML(d, hoje, estado.data)).join('')}</div></div>
+    <div class="lt-pe" aria-hidden="true"><span class="lt-legenda"><span class="lt-bola"></span>sugerido<span class="lt-bola is-real"></span>registrado</span></div>
+  </section>`;
+  const rol = $('.lt-rolagem', el);
+  const largura = rol.clientWidth || Math.min(window.innerWidth, 480) - 32;
+  const alvo = Math.max(0, ltCentroDe(estado.data, hoje, dias) - largura / 2);
+  if (rolagemAntes === null) rol.scrollLeft = alvo;
+  else {
+    rol.scrollLeft = rolagemAntes;
+    if (estado.ltSeguir && Math.abs(alvo - rolagemAntes) > 1) {   // o dia mudou pelo cartão de energia: a linha acompanha
+      lt.programado = true;
+      rol.scrollTo({ left: alvo, behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
+    }
+  }
+  estado.ltSeguir = false;
+  rol.addEventListener('scroll', () => {
+    clearTimeout(lt.timer);
+    lt.timer = setTimeout(() => {
+      if (lt.programado) { lt.programado = false; return; }
+      const meio = rol.scrollLeft + rol.clientWidth / 2;
+      const dia = dias[Math.max(0, Math.min(dias.length - 1, Math.floor(meio / LT_DIA_PX)))];
+      if (dia && dia !== estado.data) { estado.data = dia; vibrar(5); renderHoje(); }
+    }, 160);
+  }, { passive: true });
+}
+
+/* ---------- Cartão de energia: deslizar troca o dia ----------
+   Segue o dedo 1:1; no limite (hoje) resiste em vez de parar seco.
+   Solta: passa de ~30% da largura ou um movimento rápido troca o dia. */
+
+function mudarDia(passo) {
+  const hoje = R.hojeSP();
+  const novo = R.somarDias(estado.data, passo);
+  if (novo > hoje) return false;
+  estado.data = novo;
+  estado.entradaEnergia = passo;
+  estado.ltSeguir = true;
+  vibrar(5);
+  renderHoje();
+  return true;
+}
+
+const semMovimento = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+/** O cartão novo entra pelo lado oposto ao que o antigo saiu. */
+function entrarEnergia(passo) {
+  const card = $('#energia');
+  if (!card) return;
+  const de = semMovimento() ? 'none' : `translateX(${passo > 0 ? 24 : -24}%)`;
+  card.animate([{ transform: de, opacity: 0 }, { transform: 'none', opacity: 1 }],
+    { duration: 240, easing: 'cubic-bezier(0.23, 1, 0.32, 1)' });
+}
+
+function elastico(x, dim) { const c = 0.55; return (x * dim * c) / (dim + c * Math.abs(x)); }
+
+function ligarDeslizarEnergia() {
+  const raiz = $('#hoje');
+  let g = null;
+  let bloquearClique = false;
+  raiz.addEventListener('pointerdown', (e) => {
+    const card = e.target.closest('#energia');
+    if (!card || g || e.button > 0) return;
+    g = { card, id: e.pointerId, x0: e.clientX, y0: e.clientY, dx: 0, ativo: false, hist: [[e.timeStamp, e.clientX]] };
+  });
+  raiz.addEventListener('pointermove', (e) => {
+    if (!g || e.pointerId !== g.id) return;
+    const dx = e.clientX - g.x0;
+    const dy = e.clientY - g.y0;
+    if (!g.ativo) {
+      if (Math.abs(dy) > 10 && Math.abs(dy) > Math.abs(dx)) { g = null; return; }
+      if (Math.abs(dx) < 10) return;
+      g.ativo = true;
+      g.x0 = e.clientX;          // começa do ponto em que o gesto foi reconhecido: sem salto
+      g.card.setPointerCapture(e.pointerId);
+      g.card.getAnimations().forEach((a) => a.cancel());
+      g.card.style.transition = 'none';
+    }
+    let d = e.clientX - g.x0;
+    if (d < 0 && estado.data >= R.hojeSP()) d = elastico(d, g.card.offsetWidth);   // não há amanhã
+    g.dx = d;
+    g.hist.push([e.timeStamp, e.clientX]);
+    if (g.hist.length > 6) g.hist.shift();
+    g.card.style.transform = `translateX(${d}px)`;
+  });
+  const soltar = (e) => {
+    if (!g || e.pointerId !== g.id) return;
+    const { card, dx, ativo, hist } = g;
+    g = null;
+    if (!ativo) return;
+    bloquearClique = true;
+    setTimeout(() => { bloquearClique = false; }, 0);
+    const [t0, x0] = hist[0];
+    const veloc = (e.clientX - x0) / Math.max(1, e.timeStamp - t0);   // px/ms dos últimos movimentos
+    const passo = dx < 0 ? 1 : -1;                                   // dedo para a esquerda = dia seguinte
+    const podeIr = passo < 0 || estado.data < R.hojeSP();
+    const passou = Math.abs(dx) > card.offsetWidth * 0.3 || (Math.abs(veloc) > 0.4 && Math.sign(veloc) === Math.sign(dx));
+    if (podeIr && passou && Math.abs(dx) > 16) {
+      card.style.transition = 'transform 180ms var(--ease-out), opacity 180ms var(--ease-out)';
+      card.style.transform = semMovimento() ? 'none' : `translateX(${dx < 0 ? -100 : 100}%)`;
+      card.style.opacity = '0';
+      setTimeout(() => { if (!mudarDia(passo)) { card.style.cssText = ''; } }, 170);
+    } else {
+      card.style.transition = 'transform 300ms var(--ease-drawer)';
+      card.style.transform = '';
+    }
+  };
+  raiz.addEventListener('pointerup', soltar);
+  raiz.addEventListener('pointercancel', soltar);
+  // Um arraste que termina em cima de um botão do cartão não vale como toque.
+  raiz.addEventListener('click', (e) => { if (bloquearClique) { e.stopPropagation(); e.preventDefault(); } }, true);
 }
 
 /** Anel e barras partem do valor antigo e vão até o novo (só quando mudou). */
@@ -3876,7 +4017,9 @@ const ACOES = {
   'escolher-dia': (el) => { estado.data = el.dataset.data; vibrar(5); renderHoje(); },
   'abrir-peso': (el) => abrirPeso({ manual: el.dataset.manual === '1' }),
   'abrir-add': (el) => abrirAdd({ mealId: el.dataset.meal || null }),
-  'abrir-refeicao': (el) => irPara('refeicao', { mealId: el.dataset.meal, data: estado.data }),
+  'abrir-refeicao': (el) => irPara('refeicao', { mealId: el.dataset.meal, data: el.dataset.data || estado.data }),
+  'dia-passo': (el) => mudarDia(Number(el.dataset.passo)),
+  'dia-hoje': () => { const h = R.hojeSP(); if (estado.data !== h) mudarDia(R.diasEntre(estado.data, h)); },
   'abrir-checkin': (el) => irPara('checkin', { semana: Number(el.dataset.semana) || semanaAtual() }),
   'abrir-resumo': () => abrirResumo(estado.data),
   'fechar-sheet': () => fecharSheet(),
@@ -4110,6 +4253,7 @@ function ligarEventos() {
   });
   ['#sheet-peso', '#sheet-add', '#sheet-editor'].forEach((s) => ligarArraste($(s)));
   ligarDeslizarItens();
+  ligarDeslizarEnergia();
   if (window.visualViewport) {
     visualViewport.addEventListener('resize', ajustarAoTeclado);
     visualViewport.addEventListener('scroll', ajustarAoTeclado);
