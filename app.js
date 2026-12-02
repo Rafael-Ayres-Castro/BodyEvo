@@ -1199,37 +1199,36 @@ function renderHoje() {
   const alerta = pedirManual ? `<div class="dica alerta">${ic(P.raio, 18)}<span>O Garmin não sincronizou hoje. Informe o gasto do dia.</span>
     <button type="button" class="btn-mini press" data-acao="abrir-peso" data-manual="1">Informar</button></div>` : '';
 
-  // Refeições
+  // Refeições: o horário cadastrado é só sugestão; o real é o do primeiro item salvo.
   const lista = refeicoesDoDia(data);
   const agora = ehHoje ? refeicaoAgora(lista) : null;
-  const minAgora = R.minutos(R.horaSP());
-  const vazias = lista.filter((m) => !itensDaRefeicao(data, m.id).length
-    && (!ehHoje || m === agora || R.minutos(m.default_time) >= minAgora));
-  const porVazia = falta > 0 && vazias.length ? falta / vazias.length : 0;
   const refeicoes = lista.map((m) => {
     const itens = itensDaRefeicao(data, m.id);
     const ehAgora = agora && m.id === agora.id;
-    const hora = itens.length && itens[0].created_at ? horaDe(itens[0].created_at) : m.default_time;
-    const tag = ehAgora ? '<span class="tag-agora">agora</span>' : (hora ? `<span class="ref-hora num">${hora}</span>` : '');
+    const real = horaReal(itens);
+    const hora = real || m.default_time;
+    const tempo = `<div class="ref-tempo${real ? ' is-real' : ''}" aria-hidden="true">
+        <span class="rt-hora num">${hora || '—'}</span><span class="rt-legenda">${real ? 'registrado' : hora ? 'sugerido' : ''}</span></div>`;
+    const quando = real ? `registrada às ${real}` : hora ? `horário sugerido ${hora}` : '';
+    const tag = ehAgora ? '<span class="tag-agora">agora</span>' : '';
     const art = artigo(m.name);
     if (!itens.length) {
-      const resto = vazias.includes(m) && porVazia > 0 ? `Nada ainda · cabem ~${fmt.int(porVazia)} kcal` : 'Nada registrado';
-      return `<div class="refeicao vazia${ehAgora ? ' is-agora' : ''}">
-        <div class="ref-vazia-texto"><span class="ref-linha1"><span class="ref-nome">${esc(m.name)}</span>${tag}</span>
-        <span class="ref-itens num">${resto}</span></div>
-        <button type="button" class="btn-adicionar press hit" data-acao="abrir-add" data-meal="${m.id}" aria-label="Adicionar alimento ${art} ${esc(minuscula(m.name))}">${ic(P.mais, 16, 2.4)}Adicionar</button></div>`;
+      return `<div class="ref-linha">${tempo}<div class="refeicao vazia${ehAgora ? ' is-agora' : ''}">
+        <div class="ref-vazia-texto"><span class="ref-linha1"><span class="ref-nome">${esc(m.name)}</span>${tag}</span></div>
+        <button type="button" class="btn-adicionar press hit" data-acao="abrir-add" data-meal="${m.id}" aria-label="Adicionar alimento ${art} ${esc(minuscula(m.name))}${quando ? ', ' + quando : ''}">${ic(P.mais, 16, 2.4)}Adicionar</button></div></div>`;
     }
     const t = R.somarItens(itens);
     const nomes = [...new Set(itens.map((e) => e.food_name || 'Alimento'))].map((n, i) => (i ? minuscula(n) : n)).join(', ');
-    return `<div class="refeicao${ehAgora ? ' is-agora' : ''}">
-      <button type="button" class="ref-corpo press" data-acao="abrir-refeicao" data-meal="${m.id}">
+    return `<div class="ref-linha">${tempo}<div class="refeicao${ehAgora ? ' is-agora' : ''}">
+      <button type="button" class="ref-corpo press" data-acao="abrir-refeicao" data-meal="${m.id}" aria-label="${esc(m.name)}, ${quando}, ${fmt.int(t.kcal)} kcal">
         <span class="ref-linha1"><span class="ref-nome">${esc(m.name)}</span>${tag}<span class="ref-kcal num">${fmt.int(t.kcal)} <small>kcal</small></span></span>
         <span class="ref-itens reticencias">${esc(nomes)}</span>
         <span class="ref-macros num"><span class="t-prot">P ${fmt.int(t.p)}</span><span class="t-carb">C ${fmt.int(t.c)}</span><span class="t-gord">G ${fmt.int(t.g)}</span></span>
       </button>
       <button type="button" class="ref-mais press" data-acao="abrir-add" data-meal="${m.id}" aria-label="Adicionar alimento ${art} ${esc(minuscula(m.name))}"><span>${ic(P.mais, 18, 2.2)}</span></button>
-    </div>`;
+    </div></div>`;
   }).join('');
+  const linhaDoTempo = linhaDoTempoHTML(data, lista, ehHoje);
 
   // Peso
   const peso = d.pesos[data];
@@ -1308,7 +1307,8 @@ function renderHoje() {
 
     <div class="secao-titulo"><h2 class="h2-20">Refeições</h2>
       <button type="button" class="link hit" data-acao="ir" data-tela="alimentos">Meus alimentos</button></div>
-    ${refeicoes}
+    ${linhaDoTempo}
+    <div class="refeicoes">${refeicoes}</div>
     <button type="button" class="btn-fantasma press" data-acao="aba" data-aba="ajustes">${ic(P.mais, 18, 2)}Refeição extra ou editar refeições</button>
 
     <button type="button" class="cartao-linha press mt4" data-acao="abrir-peso">
@@ -1327,6 +1327,53 @@ function renderHoje() {
   atualizarSync();
 
   if (antes && antes.anel !== null) animarValores(el, antes);
+}
+
+/** Horário real da refeição: o do primeiro item salvo (null se ainda não comeu). */
+function horaReal(itens) {
+  return itens.length && itens[0].created_at ? horaDe(itens[0].created_at) : null;
+}
+
+/**
+ * Mini linha do tempo do dia: um ponto por refeição. Vazado = horário sugerido;
+ * cheio = horário real registrado. Os rótulos alternam em duas linhas quando ficam perto.
+ */
+function linhaDoTempoHTML(data, lista, ehHoje) {
+  const pontos = lista.map((m) => {
+    const itens = itensDaRefeicao(data, m.id);
+    const real = horaReal(itens);
+    const hora = real || m.default_time;
+    return hora ? { m, hora, real: !!real, min: R.minutos(hora), kcal: itens.length ? R.somarItens(itens).kcal : 0 } : null;
+  }).filter(Boolean).sort((a, b) => a.min - b.min);
+  if (!pontos.length) return '';
+  const agoraMin = ehHoje ? R.minutos(R.horaSP()) : null;
+  const extremos = pontos.map((p) => p.min).concat(agoraMin !== null ? [agoraMin] : []);
+  let ini = Math.floor(Math.min(...extremos) / 60) * 60;
+  let fim = Math.ceil((Math.max(...extremos) + 1) / 60) * 60;
+  if (fim - ini < 8 * 60) { const falta = 8 * 60 - (fim - ini); ini = Math.max(0, ini - Math.floor(falta / 120) * 60); fim = Math.min(24 * 60, ini + 8 * 60); }
+  const pos = (min) => ((min - ini) / (fim - ini)) * 100;
+  const ultimo = [-99, -99];
+  const marcas = pontos.map((p) => {
+    const x = pos(p.min);
+    const linha = x - ultimo[0] >= 13 ? 0 : 1;   // ~13% da largura cabe um "00:00"
+    ultimo[linha] = x;
+    const rotulo = `${esc(p.m.name)}: ${p.real ? `registrada às ${p.hora}, ${fmt.int(p.kcal)} kcal` : `sugerida para ${p.hora}`}`;
+    const acao = p.real ? 'abrir-refeicao' : 'abrir-add';
+    return `<li class="lt-ponto${p.real ? ' is-real' : ''}${linha ? ' is-baixo' : ''}" style="left:${x.toFixed(2)}%">
+      <button type="button" class="lt-alvo press" data-acao="${acao}" data-meal="${p.m.id}" aria-label="${rotulo}"><span class="lt-bola"></span></button>
+      <span class="lt-hora num" aria-hidden="true">${p.hora}</span></li>`;
+  }).join('');
+  const feito = agoraMin !== null ? Math.max(0, Math.min(100, pos(agoraMin))) : null;
+  const h = (min) => `${Math.round(min / 60)}h`;
+  return `<section class="linha-tempo" aria-label="Linha do tempo das refeições">
+    <div class="lt-trilho">
+      ${feito !== null ? `<span class="lt-feito" style="transform:scaleX(${(feito / 100).toFixed(4)})"></span>
+        <span class="lt-agora" style="left:${feito.toFixed(2)}%"><span class="lt-agora-txt">agora</span></span>` : ''}
+      <ol class="lt-pontos">${marcas}</ol>
+    </div>
+    <div class="lt-pe num" aria-hidden="true"><span>${h(ini)}</span>
+      <span class="lt-legenda"><span class="lt-bola"></span>sugerido<span class="lt-bola is-real"></span>registrado</span><span>${h(fim)}</span></div>
+  </section>`;
 }
 
 /** Anel e barras partem do valor antigo e vão até o novo (só quando mudou). */
@@ -1728,7 +1775,8 @@ function renderRefeicao() {
   const itens = itensDaRefeicao(r.data, r.mealId);
   const meal = derivados().refeicoes.get(r.mealId);
   const nome = nomeRefeicao(r.mealId);
-  const hora = itens.length && itens[0].created_at ? horaDe(itens[0].created_at) : (meal && meal.default_time);
+  const real = horaReal(itens);
+  const sugerido = meal && meal.default_time;
   const ed = estado.editandoItens;
   const linhas = itens.map((e) => {
     const v = R.macrosDoItem(e.grams, e);
@@ -1751,9 +1799,10 @@ function renderRefeicao() {
       <button type="button" class="btn-circ press" data-acao="refeicao-editar" aria-pressed="${ed}" aria-label="${ed ? 'Concluir edição' : 'Mais opções da refeição'}">${ed ? ic(P.check, 20, 2.4) : PONTOS}</button>
     </div>
     <header class="cabecalho cabecalho-pilha">
-      <p class="sobretitulo num">${dataMedia(r.data)}${hora ? ' · ' + hora : ''}</p>
+      <p class="sobretitulo num">${dataMedia(r.data)}</p>
       <h1 class="titulo">${esc(nome)}</h1>
     </header>
+    ${horarioRefeicaoHTML(real, sugerido, !!itens.length)}
     <section class="cartao total-refeicao" aria-label="Total da refeição" id="ref-total"></section>
     <div class="itens-titulo"><h2>${itens.length} ${itens.length === 1 ? 'alimento' : 'alimentos'}</h2>
       <span class="cc-hint">${ed ? 'toque na lixeira para apagar' : 'toque no peso para corrigir'}</span></div>
@@ -1761,6 +1810,45 @@ function renderRefeicao() {
     ${r.mealId !== OUTROS ? `<button type="button" class="btn-tracejado press" data-acao="abrir-add" data-meal="${r.mealId}">${ic(P.mais, 16, 2.4)}Adicionar alimento ${art} ${esc(minuscula(nome))}</button>` : ''}
     <p class="nota-rodape">Cada peso fica salvo e volta como sugestão da próxima vez que você adicionar esse alimento. Deslize um item para a esquerda para apagar.</p>`;
   atualizarTotalRefeicao();
+}
+
+/** Horário real (editável) ao lado do sugerido. Sem itens, só há a sugestão. */
+function horarioRefeicaoHTML(real, sugerido, temItens) {
+  const salvo = estado.horaSalva && estado.horaSalva === real;
+  estado.horaSalva = null;
+  if (!temItens) {
+    return sugerido ? `<div class="horario"><div class="hr-bloco"><span class="rotulo-12">Horário sugerido</span>
+      <span class="hr-valor is-sugerido num">${sugerido}</span></div>
+      <span class="cc-hint">O horário real fica salvo quando você adicionar o primeiro alimento.</span></div>` : '';
+  }
+  return `<div class="horario">
+    <label class="hr-bloco hr-editar press${salvo ? ' is-salvo' : ''}" for="ref-hora">
+      <span class="rotulo-12">Horário real</span>
+      <span class="hr-linha"><span class="hr-valor num">${real}</span><span class="hr-alterar">${ic(P.relogio, 14, 2)}Alterar</span></span>
+      <input id="ref-hora" class="hr-input" type="time" value="${real}" data-muda="ref-hora" data-acao="ref-hora-abrir" aria-label="Alterar o horário real da refeição">
+    </label>
+    ${sugerido ? `<div class="hr-bloco"><span class="rotulo-12">Sugerido</span><span class="hr-valor is-sugerido num">${sugerido}</span></div>` : ''}
+  </div>`;
+}
+
+/**
+ * Salva o horário real: desloca o created_at de todos os itens da refeição pela mesma
+ * diferença, para o primeiro cair no horário escolhido e a ordem dos itens ficar igual.
+ */
+function salvarHoraRefeicao(input) {
+  const r = estado.refeicao;
+  const v = String(input.value || '').slice(0, 5);
+  if (!r || !/^\d{2}:\d{2}$/.test(v)) return;
+  const itens = itensDaRefeicao(r.data, r.mealId);
+  if (!itens.length || horaReal(itens) === v) return;
+  const alvo = new Date(`${r.data}T${v}:00-03:00`).getTime();   // São Paulo, sem horário de verão
+  const delta = alvo - new Date(itens[0].created_at).getTime();
+  itens.forEach((e) => gravarLinha('meal_entries', { ...e, created_at: new Date(new Date(e.created_at).getTime() + delta).toISOString() }));
+  processarFila();
+  vibrar(8);
+  estado.horaSalva = v;
+  renderRefeicao();
+  aviso(`Horário salvo: ${v}`);
 }
 
 /** Totais recalculados a cada tecla (sem animação). */
@@ -3777,6 +3865,8 @@ const ACOES = {
     irPara(el.dataset.tela);
   },
   voltar: () => voltar(),
+  // No computador o campo de hora não abre o seletor sozinho.
+  'ref-hora-abrir': (el) => { try { if (el.showPicker) el.showPicker(); } catch (e) { /* já aberto ou sem suporte */ } },
   'login-modo': (el) => trocarModoLogin(el.dataset.modo),
   'login-reenviar': () => reenviarLogin(),
   sync: () => {
@@ -3957,6 +4047,7 @@ const CAMPOS = {
 };
 
 const MUDANCAS = {
+  'ref-hora': (el) => salvarHoraRefeicao(el),
   'peso-manual': (el) => {
     estado.peso.manual = el.checked;
     if (el.checked && !estado.peso.kout) { const g = garminTotal(logDo(estado.peso.data)); if (g) estado.peso.kout = String(Math.round(g)); }
