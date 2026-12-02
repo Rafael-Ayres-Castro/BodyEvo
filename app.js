@@ -1304,12 +1304,16 @@ function horaReal(itens) {
    Cada dia ocupa a faixa das 4h às 24h. Vazado = horário sugerido (só hoje);
    cheio = horário real. Rolar até outro dia escolhe esse dia na tela. */
 
-const LT_PX_HORA = 64;            // escala: 1 hora = 64 px
+const LT_PX_HORA = 96;            // escala: 1 hora = 96 px
 const LT_INICIO = 4 * 60;         // o dia começa às 4h na linha
 const LT_DIA_PX = ((24 * 60 - LT_INICIO) / 60) * LT_PX_HORA;
 const LT_DIAS = 30;               // quantos dias para trás dá para rolar
-const LT_CARTAO = 112;            // largura do cartão de cada refeição (px)
-const LT_FAIXAS = 3;              // cartões que se cruzam sobem em até 3 faixas
+// Medidas da área (as mesmas de --lt-* no style.css)
+const LT_ALTURA = 276;            // altura de cada dia
+const LT_TRILHO_Y = 40;           // trilho acima do eixo de horas
+const LT_FOLGA = 56;              // espaço da ligação entre o trilho e os cartões
+const LT_CARTAO = 116;            // largura do cartão de cada refeição
+const LT_VAO = 8;                 // espaço mínimo entre cartões
 const lt = { programado: false, timer: 0 };
 
 function ltDias(hoje) {
@@ -1338,13 +1342,22 @@ function ltDiaHTML(iso, hoje, sel) {
     return { m, hora, real: !!real, x: ltX(R.minutos(hora)), t: itens.length ? R.somarItens(itens) : null, agora: agoraRef && agoraRef.id === m.id && !real };
   }).filter(Boolean).sort((a, b) => a.x - b.x);
 
-  // Faixas: cada cartão vai para a primeira faixa livre a partir de baixo.
-  const fimFaixa = Array(LT_FAIXAS).fill(-Infinity);
-  const cartoes = pontos.map((p) => {
-    const esq = Math.min(p.x - 10, LT_DIA_PX - LT_CARTAO - 6);
-    let f = fimFaixa.findIndex((fim) => fim + 6 <= esq);
-    if (f < 0) f = fimFaixa.indexOf(Math.min(...fimFaixa));
-    fimFaixa[f] = esq + LT_CARTAO;
+  // Uma fileira só: cada cartão tenta ficar centrado no seu horário; se bater no vizinho,
+  // desliza para o lado (ida empurra para a direita, volta segura no fim do dia).
+  // A ligação em cotovelo mostra o horário exato, então o cartão pode sair do lugar sem confundir.
+  const esq = pontos.map((p) => p.x - LT_CARTAO / 2);
+  for (let i = 0; i < esq.length; i++) esq[i] = Math.max(esq[i], 6, i ? esq[i - 1] + LT_CARTAO + LT_VAO : -Infinity);
+  for (let i = esq.length - 1; i >= 0; i--) {
+    const lim = i < esq.length - 1 ? esq[i + 1] - LT_CARTAO - LT_VAO : LT_DIA_PX - LT_CARTAO - 6;
+    esq[i] = Math.min(esq[i], lim);
+  }
+  const yTrilho = LT_ALTURA - LT_TRILHO_Y - 2;            // centro do trilho (4 px)
+  const yCartao = LT_ALTURA - LT_TRILHO_Y - 4 - LT_FOLGA;  // base dos cartões
+  const ligacoes = pontos.map((p, i) => {
+    const ax = Math.max(esq[i] + 16, Math.min(esq[i] + LT_CARTAO - 16, p.x));
+    return `<path class="${p.real ? 'is-real' : ''}" d="M${p.x.toFixed(1)} ${yTrilho - 7}V${yTrilho - 18}L${ax.toFixed(1)} ${yCartao - 1}"/>`;
+  }).join('');
+  const cartoes = pontos.map((p, i) => {
     const nome = esc(p.m.name);
     const corpo = p.real
       ? `<span class="ltc-topo"><span class="ltc-nome">${nome}</span><span class="ltc-hora num">${p.hora}</span></span>
@@ -1356,19 +1369,22 @@ function ltDiaHTML(iso, hoje, sel) {
     const rotulo = p.real
       ? `${nome}, registrada às ${p.hora}: ${fmt.int(p.t.kcal)} kcal, proteína ${fmt.int(p.t.p)} g, carboidrato ${fmt.int(p.t.c)} g, gordura ${fmt.int(p.t.g)} g. Abrir para editar.`
       : `${nome}, horário sugerido ${p.hora}. Abrir para adicionar alimentos.`;
-    return `<li class="lt-item${p.real ? ' is-real' : ''}${p.agora ? ' is-agora' : ''}" style="--x:${p.x.toFixed(1)}px;--esq:${esq.toFixed(1)}px;--faixa:${f}">
-      <span class="lt-haste" aria-hidden="true"></span><span class="lt-bola" aria-hidden="true"></span>
+    return `<li class="lt-item${p.real ? ' is-real' : ''}${p.agora ? ' is-agora' : ''}" style="--x:${p.x.toFixed(1)}px;--esq:${esq[i].toFixed(1)}px">
+      <span class="lt-bola" aria-hidden="true"></span>
       <button type="button" class="lt-cartao press" data-acao="abrir-refeicao" data-meal="${p.m.id}" data-data="${iso}" aria-label="${rotulo}">${corpo}</button></li>`;
   }).join('');
 
   let horas = '';
   for (let h = LT_INICIO / 60; h <= 23; h++) horas += `<span class="lt-marca num" style="left:${ltX(h * 60)}px">${h}h</span>`;
+  // "Agora": o trecho já passado preenche o trilho e uma etiqueta marca o ponto no eixo.
   let agora = '';
+  let agoraEixo = '';
   if (ehHoje) {
     const x = ltX(R.minutos(R.horaSP()));
-    agora = `<span class="lt-feito" style="transform:scaleX(${(x / LT_DIA_PX).toFixed(4)})"></span>
-      <span class="lt-agora" style="left:${x.toFixed(1)}px"><span class="lt-agora-txt">agora</span></span>`;
+    agora = `<span class="lt-feito" style="transform:scaleX(${(x / LT_DIA_PX).toFixed(4)})"></span>`;
+    agoraEixo = `<span class="lt-agora num" style="left:${x.toFixed(1)}px">agora ${R.horaSP()}</span>`;
   }
+  const svg = `<svg class="lt-ligacoes" width="${LT_DIA_PX}" height="${LT_ALTURA}" viewBox="0 0 ${LT_DIA_PX} ${LT_ALTURA}" aria-hidden="true">${ligacoes}</svg>`;
   const tot = totaisDo(iso);
   const peso = derivados().pesos[iso];
   const p = partesData(iso);
@@ -1378,9 +1394,10 @@ function ltDiaHTML(iso, hoje, sel) {
         <span class="lt-dia-kcal num">${fmt.int(tot.kcal)} <small>/ ${fmt.int(metaKcalEm(iso))} kcal</small></span></span>
       <span class="lt-dia-l2 num"><span class="t-prot">P ${fmt.int(tot.p)}</span><span class="t-carb">C ${fmt.int(tot.c)}</span><span class="t-gord">G ${fmt.int(tot.g)}</span>${peso !== undefined ? `<span>${fmt.d1(peso)} kg</span>` : ''}</span>
     </header>
+    ${svg}
     <ol class="lt-itens">${cartoes}</ol>
     <div class="lt-trilho">${agora}</div>
-    <div class="lt-eixo" aria-hidden="true">${horas}</div>
+    <div class="lt-eixo" aria-hidden="true">${horas}${agoraEixo}</div>
   </section>`;
 }
 
