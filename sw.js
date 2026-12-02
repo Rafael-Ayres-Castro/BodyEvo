@@ -1,6 +1,6 @@
 /* Service worker do BodyEvo: guarda o app no aparelho para abrir offline e recebe as notificações.
    A cada mudança em qualquer arquivo do app, aumente a VERSAO para o celular baixar a versão nova. */
-const VERSAO = 'bodyevo-v7';
+const VERSAO = 'bodyevo-v8';
 
 const ARQUIVOS = [
   './',
@@ -13,11 +13,11 @@ const ARQUIVOS = [
   './vendor/xlsx.full.min.js',
   './dados/taco.json',
   './fonts/plus-jakarta-sans-latin-wght-normal.woff2',
-  './icons/icon.svg',
-  './icons/icon-192.png',
-  './icons/icon-512.png',
-  './icons/icon-maskable-512.png',
-  './icons/apple-touch-icon.png',
+  './icons/icon.svg?v=2',
+  './icons/icon-192.png?v=2',
+  './icons/icon-512.png?v=2',
+  './icons/icon-maskable-512.png?v=2',
+  './icons/apple-touch-icon.png?v=2',
 ];
 
 self.addEventListener('install', (event) => {
@@ -87,8 +87,8 @@ self.addEventListener('push', (event) => {
   try { d = event.data ? event.data.json() : {}; } catch (e) { d = { body: event.data && event.data.text() }; }
   event.waitUntil(self.registration.showNotification(d.title || 'BodyEvo', {
     body: d.body || '',
-    icon: 'icons/icon-192.png',
-    badge: 'icons/icon-192.png',
+    icon: 'icons/icon-192.png?v=2',
+    badge: 'icons/icon-192.png?v=2',
     tag: d.tag || 'rumo',
     data: { url: d.url || './#hoje', abrir: d.abrir || null },
   }));
