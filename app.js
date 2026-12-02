@@ -1579,6 +1579,7 @@ function abrirPeso({ manual = false } = {}) {
   $('#peso-sub').textContent = `${dataMedia(data)} · dia ${R.diasEntre(cfg().inicio, data) + 1}`;
   renderPeso();
   abrirSheet($('#sheet-peso'));
+  posicionarRegua();
 }
 
 function gastoAtualDoSheet() {
@@ -1646,12 +1647,9 @@ function renderPeso() {
   $('#peso-corpo').innerHTML = `
     <div class="cartao-campo">
       <div class="cc-topo"><label for="peso-input" class="cc-titulo">Peso</label><span class="cc-hint">em jejum, depois do banheiro</span></div>
-      <div class="stepper">
-        <button type="button" class="stepper-btn press" data-acao="peso-passo" data-passo="-0.1" aria-label="Diminuir 0,1 kg">${ic(P.menos, 20, 2.2)}</button>
-        <div class="stepper-centro"><input id="peso-input" class="num" type="text" inputmode="decimal" enterkeyhint="next"
-          autocomplete="off" value="${esc(p.texto)}" data-campo="peso" data-seleciona><span class="unidade">kg</span></div>
-        <button type="button" class="stepper-btn press" data-acao="peso-passo" data-passo="0.1" aria-label="Aumentar 0,1 kg">${ic(P.mais, 20, 2.2)}</button>
-      </div>
+      <div class="stepper-centro"><input id="peso-input" class="num" type="text" inputmode="decimal" enterkeyhint="done"
+        autocomplete="off" value="${esc(p.texto)}" data-campo="peso" data-seleciona aria-label="Peso em kg (também dá para digitar)"><span class="unidade">kg</span></div>
+      ${reguaPesoHTML(num(p.texto))}
       <p class="stepper-nota num" aria-live="polite" id="peso-nota">${notaPeso()}</p>
     </div>
 
@@ -1665,14 +1663,83 @@ function renderPeso() {
       </div>
     </div>
 
-    <div class="cartao-campo">
-      <div class="cc-topo base"><span class="cc-titulo">Observação</span><span class="cc-hint">opcional</span></div>
-      <div class="marcadores" role="group" aria-label="Marcadores do dia">${tags}</div>
-      <div class="campo-nota"><input type="text" aria-label="Nota do dia" placeholder="Escreva uma nota" maxlength="200"
-        enterkeyhint="done" value="${esc(p.nota)}" data-campo="peso-nota"></div>
-    </div>
+    <button type="button" class="btn-principal btn-salvar-grande press mt-auto" data-acao="peso-salvar">Salvar</button>`;
+  posicionarRegua();
+}
 
-    <button type="button" class="btn-principal press mt-auto" data-acao="peso-salvar">Salvar</button>`;
+/* ---------- Régua do peso: rolar com o dedo, de 0,1 em 0,1 kg ----------
+   Rolagem nativa (com inércia). A agulha fica no centro; ao parar, alinha no tracinho. */
+
+const RP_PX = 12;          // 0,1 kg = 12 px (também em --rp-px no style.css)
+const RP_FAIXA = 20;       // kg para cada lado do peso inicial
+const regua = { min: 0, max: 0, prog: false, timer: 0, ultimo: null };
+
+function reguaPesoHTML(valor) {
+  const base = Math.round(valor || cfg().pesoInicial || 75);
+  regua.min = Math.max(30, base - RP_FAIXA);
+  regua.max = Math.min(250, base + RP_FAIXA);
+  const passos = Math.round((regua.max - regua.min) * 10);
+  let rotulos = '';
+  for (let kg = regua.min; kg <= regua.max; kg++) rotulos += `<span class="rp-rotulo num" style="left:${(kg - regua.min) * 10 * RP_PX}px">${kg}</span>`;
+  return `<div class="regua-peso">
+    <div class="rp-rolagem" id="peso-regua" role="slider" tabindex="0" aria-label="Peso, deslize para os lados"
+      aria-valuemin="${regua.min}" aria-valuemax="${regua.max}" aria-valuenow="${valor || ''}" aria-valuetext="${valor ? fmt.d1(valor) + ' kg' : ''}">
+      <div class="rp-faixa"><div class="rp-marcas" style="width:${passos * RP_PX + 1}px">${rotulos}</div></div>
+    </div>
+    <span class="rp-agulha" aria-hidden="true"></span>
+  </div>`;
+}
+
+/** Leva a régua até o peso do estado, sem contar como mexida do usuário. */
+function posicionarRegua(suave = false) {
+  const rol = $('#peso-regua');
+  const n = num(estado.peso && estado.peso.texto);
+  if (!rol || n === null) return;
+  const idx = Math.round((Math.max(regua.min, Math.min(regua.max, n)) - regua.min) * 10);
+  regua.prog = true;
+  regua.ultimo = idx;
+  rol.scrollTo({ left: idx * RP_PX, behavior: suave && !semMovimento() ? 'smooth' : 'auto' });
+}
+
+function ligarReguaPeso() {
+  const raiz = $('#peso-corpo');
+  const deUsuario = (e) => { if (e.target.closest && e.target.closest('#peso-regua')) regua.prog = false; };
+  raiz.addEventListener('pointerdown', deUsuario);
+  raiz.addEventListener('touchstart', deUsuario, { passive: true });
+  raiz.addEventListener('wheel', deUsuario, { passive: true });
+  raiz.addEventListener('scroll', (e) => {
+    const rol = e.target;
+    if (rol.id !== 'peso-regua') return;
+    const idx = Math.round(rol.scrollLeft / RP_PX);
+    if (!regua.prog && idx !== regua.ultimo) {
+      regua.ultimo = idx;
+      const v = arred(regua.min + idx / 10, 1);
+      const p = estado.peso;
+      p.texto = fmt.d1(v);
+      p.tocado = true;
+      $('#peso-input').value = p.texto;
+      $('#peso-nota').textContent = notaPeso();
+      rol.setAttribute('aria-valuenow', String(v));
+      rol.setAttribute('aria-valuetext', `${p.texto} kg`);
+      if (idx % 10 === 0) vibrar(4);   // só no kg inteiro: avisa sem cansar
+    }
+    clearTimeout(regua.timer);
+    regua.timer = setTimeout(() => {   // parou: encaixa no tracinho
+      const alvo = Math.round(rol.scrollLeft / RP_PX) * RP_PX;
+      if (Math.abs(rol.scrollLeft - alvo) > 0.5) { regua.prog = true; rol.scrollTo({ left: alvo, behavior: 'smooth' }); }
+    }, 120);
+  }, { capture: true, passive: true });   // scroll não borbulha: escuta na captura
+  raiz.addEventListener('keydown', (e) => {
+    if (e.target.id !== 'peso-regua' || (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight')) return;
+    e.preventDefault();
+    const p = estado.peso;
+    const n = num(p.texto) || regua.min;
+    p.texto = fmt.d1(Math.max(regua.min, Math.min(regua.max, arred(n + (e.key === 'ArrowRight' ? 0.1 : -0.1), 1))));
+    p.tocado = true;
+    $('#peso-input').value = p.texto;
+    $('#peso-nota').textContent = notaPeso();
+    posicionarRegua(true);
+  });
 }
 
 function atualizarSaldoPeso() {
@@ -1685,7 +1752,7 @@ function atualizarSaldoPeso() {
 function salvarPeso() {
   const p = estado.peso;
   const log = logDo(p.data);
-  const campos = { tags: [...p.tags], note: p.nota.trim() || null };
+  const campos = {};
   if (p.tocado || p.registrado) {
     const n = num(p.texto);
     if (n === null || n < 30 || n > 250) { aviso('Confira o peso: use kg, por exemplo 75,4.'); $('#peso-input').focus(); return; }
@@ -4159,6 +4226,8 @@ const CAMPOS = {
     estado.peso.texto = el.value;
     estado.peso.tocado = true;
     $('#peso-nota').textContent = notaPeso();
+    const n = num(el.value);
+    if (n !== null && n >= regua.min && n <= regua.max) posicionarRegua(true);   // meio-digitado ("7") não puxa a régua
   },
   'peso-kout': (el) => {
     el.value = el.value.replace(/\D/g, '').slice(0, 5);
@@ -4250,6 +4319,7 @@ function ligarEventos() {
   ['#sheet-peso', '#sheet-add', '#sheet-editor'].forEach((s) => ligarArraste($(s)));
   ligarDeslizarItens();
   ligarDeslizarEnergia();
+  ligarReguaPeso();
   if (window.visualViewport) {
     visualViewport.addEventListener('resize', ajustarAoTeclado);
     visualViewport.addEventListener('scroll', ajustarAoTeclado);

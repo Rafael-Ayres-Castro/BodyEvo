@@ -151,6 +151,8 @@
 
   /* Movimento */
   /* Linha do tempo (a escala de 1 h = 64 px e a largura do cartão ficam também em app.js) */
+  --rp-px: 12px;                     /* régua do peso: 0,1 kg (também RP_PX em app.js) */
+  --rp-altura: 56px;
   --lt-altura: 384px;
   --lt-trilho-y: 30px;               /* trilho acima do eixo de horas */
   --lt-cartao: 112px;
@@ -356,6 +358,7 @@ body.com-sheet #palco { transform: translateY(12px) scale(0.92); border-radius: 
   font-size: 16px; font-weight: 700;
 }
 .btn-principal:disabled { opacity: 0.45; }
+.btn-salvar-grande { height: 64px; border-radius: 32px; font-size: 17px; font-weight: 750; flex: none; }
 .btn-claro {
   height: 44px; border-radius: 22px; padding: 0 16px;
   background: var(--violeta-fundo); color: var(--violeta-forte);
@@ -788,6 +791,27 @@ body.com-sheet #palco { transform: translateY(12px) scale(0.92); border-radius: 
 .stepper-centro input { width: 136px; text-align: right; font-size: 48px; line-height: 1.1; font-weight: 750; letter-spacing: -0.04em; }
 .stepper-centro input:focus-visible { outline: 2px solid var(--violeta); outline-offset: 2px; border-radius: 8px; }
 .stepper-centro .unidade { font-size: 20px; font-weight: 650; color: var(--texto-2); }
+/* Régua do peso: tracinho a cada 0,1 kg, maior a cada 1 kg; a agulha marca o centro */
+.regua-peso { position: relative; margin: 0 -16px; }
+.rp-rolagem {
+  overflow-x: auto; overflow-y: hidden; overscroll-behavior-x: contain; -webkit-overflow-scrolling: touch; scrollbar-width: none;
+  touch-action: pan-x; cursor: grab;
+  -webkit-mask-image: linear-gradient(to right, transparent, #000 24%, #000 76%, transparent);
+          mask-image: linear-gradient(to right, transparent, #000 24%, #000 76%, transparent);
+}
+.rp-rolagem::-webkit-scrollbar { display: none; }
+.rp-rolagem:focus-visible { outline: 2px solid var(--violeta); outline-offset: -2px; border-radius: var(--r-12); }
+.rp-faixa { width: max-content; padding: 0 50%; }
+.rp-marcas {
+  position: relative; height: var(--rp-altura); margin-left: -0.5px;
+  background-image:
+    repeating-linear-gradient(to right, var(--texto-3) 0 2px, transparent 2px calc(var(--rp-px) * 10)),
+    repeating-linear-gradient(to right, var(--tracejado) 0 1px, transparent 1px var(--rp-px));
+  background-size: 100% 30px, 100% 16px;
+  background-repeat: no-repeat;
+}
+.rp-rotulo { position: absolute; top: 36px; transform: translateX(-50%); font-size: 13px; font-weight: 700; color: var(--texto-2); }
+.rp-agulha { position: absolute; left: 50%; top: -4px; width: 3px; height: 40px; margin-left: -1.5px; border-radius: 2px; background: var(--violeta); pointer-events: none; }
 .stepper-nota { text-align: center; font-size: 13px; font-weight: 600; color: var(--texto-2); }
 .garmin-linha { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
 .garmin-valor { font-size: 30px; line-height: 1.05; font-weight: 750; letter-spacing: -0.03em; }
