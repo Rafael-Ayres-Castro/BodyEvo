@@ -46,7 +46,12 @@ node --test
    const SUPABASE_KEY = 'sb_publishable_…';
    ```
    A chave publishable é pública por natureza. Quem protege os dados é a RLS: cada linha tem `user_id` e só o dono da sessão lê e grava.
-6. Abra o app e entre com o e-mail e a senha. No primeiro acesso, o app cria os parâmetros, a meta de 2.900 kcal, as metas de macros, as 7 refeições e os 16 alimentos. Se preferir criar pelo SQL, use `supabase/002_seed.sql`. A sessão fica salva: não é preciso entrar de novo a cada uso.
+6. **Cadastro com confirmação de e-mail** (a tela de login tem "Criar conta"):
+   - *Authentication › Sign In / Providers › Email*: **Allow new users to sign up** e **Confirm email** ligados.
+   - *Authentication › URL Configuration*: **Site URL** = `https://rafael-ayres-castro.github.io/BodyEvo/` e a mesma URL em **Redirect URLs**.
+   - *Authentication › Emails › SMTP Settings*: o e-mail padrão do Supabase só envia para membros do projeto e poucos por hora. Para outras pessoas se cadastrarem, configure um SMTP próprio (Resend, Brevo…).
+   - O link do e-mail confirma a conta. Se ele abrir no Safari e o cadastro foi feito no app instalado, o app mostra "E-mail confirmado" e basta entrar com a senha.
+7. Abra o app e entre com o e-mail e a senha. No primeiro acesso, o app cria os parâmetros, a meta de 2.900 kcal, as metas de macros, as 7 refeições e os 16 alimentos. Se preferir criar pelo SQL, use `supabase/002_seed.sql`. A sessão fica salva: não é preciso entrar de novo a cada uso.
 
 ## 2. GitHub Pages
 

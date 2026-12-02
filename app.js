@@ -92,12 +92,43 @@ async function tokenAtual() {
   return data && data.session ? data.session.access_token : null;
 }
 
-/* Login por e-mail e senha. O usuário é criado uma vez no painel do Supabase
-   (Authentication › Users › Add user); o app não cria contas. */
+/* Login por e-mail e senha. A conta nova recebe um e-mail de confirmação
+   (Authentication › Sign In / Providers › Confirm email) e só entra depois de confirmar. */
 async function entrarComSenha(email, senha) {
   const { data, error } = await sb.auth.signInWithPassword({ email, password: senha });
   if (error) throw error;
   return data.session;
+}
+
+/* O link do e-mail volta para esta mesma página (precisa estar nas Redirect URLs do Supabase). */
+function urlDeVolta() { return location.origin + location.pathname; }
+
+/** Cria a conta. Devolve a sessão só se o projeto não exigir confirmação de e-mail. */
+async function cadastrar(email, senha) {
+  const { data, error } = await sb.auth.signUp({ email, password: senha, options: { emailRedirectTo: urlDeVolta() } });
+  if (error) throw error;
+  return data.session;
+}
+
+async function reenviarConfirmacao(email) {
+  const { error } = await sb.auth.resend({ type: 'signup', email, options: { emailRedirectTo: urlDeVolta() } });
+  if (error) throw error;
+}
+
+/* Volta do link de confirmação. Com PKCE, a sessão só nasce no mesmo navegador do cadastro;
+   aberto em outro (o Safari, quando o cadastro foi feito no app instalado), o e-mail fica
+   confirmado mas sem sessão, e basta entrar com a senha. */
+async function retornoDoEmail() {
+  const busca = new URLSearchParams(location.search);
+  const hash = new URLSearchParams(location.hash.replace(/^#/, ''));
+  const erro = busca.get('error_code') || hash.get('error_code') || busca.get('error') || hash.get('error');
+  const veioDoLink = busca.has('code') || !!erro;
+  if (!veioDoLink) return null;
+  let sessao = null;
+  try { const { data } = await sb.auth.getSession(); sessao = data && data.session; } catch (e) { /* sem sessão */ }
+  history.replaceState(history.state, '', location.pathname + (location.hash.includes('error') ? '' : location.hash));
+  if (sessao) return null;
+  return erro ? (/expired/.test(erro) ? 'expirado' : 'invalido') : 'confirmado';
 }
 
 async function sairDaConta() {
@@ -528,7 +559,7 @@ const estado = {
   add: null,            // sheet Adicionar alimento
   peso: null,           // sheet Peso e gasto
   editor: null,         // sheet genérico de Ajustes
-  login: { email: '', erro: '', enviando: false },
+  login: { modo: 'entrar', email: '', erro: '', aviso: '', enviando: false },
   resumoData: null,
   giro: 0,              // ângulo do ícone "Atualizar"
 };
@@ -963,53 +994,121 @@ function syncHTML() { return '<button type="button" class="sync num" data-acao="
 
 /* ---------- 4a. Entrar ---------- */
 
+const MIN_SENHA = 6;   // mínimo padrão do Supabase Auth
+
 function renderLogin() {
   const l = estado.login;
+  const cadastro = l.modo === 'cadastro';
   const erro = l.erro ? `<p class="msg-erro" role="alert">${esc(l.erro)}</p>` : '';
-  const corpo = `
+  const aviso = l.aviso ? `<p class="msg-ok" role="status">${esc(l.aviso)}</p>` : '';
+  let corpo;
+  if (l.modo === 'enviado') {
+    corpo = `
+      <h2 class="login-sub">Confirme seu e-mail</h2>
+      <p class="texto-14">Mandamos um link para <b>${esc(l.email)}</b>. Abra o e-mail, toque no link e depois volte aqui para entrar com sua senha.</p>
+      <p class="msg-suave">Não chegou? Veja o spam ou a aba Promoções.</p>
+      ${erro}${aviso}
+      <button type="button" class="btn-principal press" data-acao="login-reenviar" ${l.enviando ? 'disabled' : ''}>${l.enviando ? 'Enviando…' : 'Reenviar e-mail'}</button>
+      <button type="button" class="btn-texto press" data-acao="login-modo" data-modo="entrar">Já confirmei, entrar</button>`;
+  } else {
+    corpo = `
       <label class="rotulo" for="login-email">E-mail</label>
-      <div class="campo-grande"><input id="login-email" type="email" inputmode="email" autocomplete="username"
+      <div class="campo-grande"><input id="login-email" type="email" inputmode="email" autocomplete="${cadastro ? 'email' : 'username'}"
         autocapitalize="off" enterkeyhint="next" required value="${esc(l.email)}" placeholder="voce@exemplo.com"></div>
       <label class="rotulo" for="login-senha">Senha</label>
-      <div class="campo-grande"><input id="login-senha" type="password" autocomplete="current-password"
-        autocapitalize="off" enterkeyhint="go" required></div>
-      ${erro}
-      <button type="submit" class="btn-principal press" ${l.enviando ? 'disabled' : ''}>${l.enviando ? 'Entrando…' : 'Entrar'}</button>`;
+      <div class="campo-grande"><input id="login-senha" type="password" autocomplete="${cadastro ? 'new-password' : 'current-password'}"
+        autocapitalize="off" enterkeyhint="${cadastro ? 'next' : 'go'}" ${cadastro ? `minlength="${MIN_SENHA}" placeholder="Pelo menos ${MIN_SENHA} caracteres"` : ''} required></div>
+      ${cadastro ? `
+      <label class="rotulo" for="login-senha2">Repita a senha</label>
+      <div class="campo-grande"><input id="login-senha2" type="password" autocomplete="new-password"
+        autocapitalize="off" enterkeyhint="go" required></div>` : ''}
+      ${erro}${aviso}
+      <button type="submit" class="btn-principal press" ${l.enviando ? 'disabled' : ''}>${
+        l.enviando ? (cadastro ? 'Criando…' : 'Entrando…') : (cadastro ? 'Criar conta' : 'Entrar')}</button>
+      ${l.naoConfirmado && !cadastro ? '<button type="button" class="btn-texto press" data-acao="login-reenviar">Reenviar e-mail de confirmação</button>' : ''}`;
+  }
+  const troca = l.modo === 'enviado' ? ''
+    : cadastro ? '<p class="msg-suave">Já tem conta? <button type="button" class="link-login press" data-acao="login-modo" data-modo="entrar">Entrar</button></p>'
+    : '<p class="msg-suave">Ainda não tem conta? <button type="button" class="link-login press" data-acao="login-modo" data-modo="cadastro">Criar conta</button></p>';
   $('#login').innerHTML = `
     <div class="login-marca">
-      <img src="icons/icon-192.png" alt="" width="72" height="72">
+      <img src="icons/icon-192.png?v=3" alt="" width="72" height="72">
       <h1 id="login-h" class="titulo">BodyEvo</h1>
-      <p>Bulking leve, um dia de cada vez. Entre com seu e-mail para guardar e sincronizar seus dados.</p>
+      <p>${cadastro ? 'Crie sua conta com e-mail e senha. Você vai receber um link para confirmar o e-mail.'
+        : 'Bulking leve, um dia de cada vez. Entre com seu e-mail para guardar e sincronizar seus dados.'}</p>
     </div>
     <form class="cartao" data-form="login" novalidate>${corpo}</form>
+    ${troca}
     <p class="msg-suave">O app continua funcionando sem internet depois do primeiro acesso.</p>`;
+}
+
+function trocarModoLogin(modo) {
+  const l = estado.login;
+  const campo = $('#login-email');
+  if (campo) l.email = campo.value.trim().toLowerCase();
+  Object.assign(l, { modo, erro: '', aviso: '', enviando: false, naoConfirmado: false });
+  renderLogin();
+  const foco = $(l.email ? '#login-senha' : '#login-email');
+  if (foco) foco.focus();
+}
+
+function mensagemErroAuth(e) {
+  const codigo = e && e.code;
+  if (!navigator.onLine) return 'Sem conexão. Criar conta e o primeiro acesso precisam de internet.';
+  if (codigo === 'email_not_confirmed') return 'E-mail ainda não confirmado. Abra o link que mandamos para você.';
+  if (codigo === 'over_email_send_rate_limit') return 'Muitos e-mails enviados em pouco tempo. Espere alguns minutos e tente de novo.';
+  if (codigo === 'over_request_rate_limit' || (e && e.status === 429)) return 'Muitas tentativas. Espere alguns minutos e tente de novo.';
+  if (codigo === 'weak_password') return `Senha fraca. Use pelo menos ${MIN_SENHA} caracteres, misturando letras e números.`;
+  if (codigo === 'user_already_exists' || codigo === 'email_exists') return 'Já existe uma conta com esse e-mail. Entre com sua senha.';
+  if (codigo === 'signup_disabled') return 'O cadastro de contas novas está desligado.';
+  if (codigo === 'email_address_invalid') return 'Esse e-mail não foi aceito. Confira o endereço.';
+  if (codigo === 'invalid_credentials' || (e && e.status === 400)) return 'E-mail ou senha incorretos.';
+  return 'Não deu certo. Tente de novo em instantes.';
 }
 
 async function enviarLogin() {
   const l = estado.login;
   if (l.enviando) return;
-  l.erro = '';
+  const cadastro = l.modo === 'cadastro';
+  l.erro = ''; l.aviso = '';
   const email = $('#login-email').value.trim().toLowerCase();
   const senha = $('#login-senha').value;
+  const senha2 = cadastro ? $('#login-senha2').value : senha;
   l.email = email;
-  if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) { l.erro = 'Confira o e-mail.'; renderLogin(); return; }
-  if (!senha) { l.erro = 'Digite a senha.'; renderLogin(); $('#login-senha').focus(); return; }
+  const falha = (msg, campo) => { l.erro = msg; renderLogin(); const el = $(campo); if (el) el.focus(); };
+  if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) return falha('Confira o e-mail.', '#login-email');
+  if (!senha) return falha('Digite a senha.', '#login-senha');
+  if (cadastro && senha.length < MIN_SENHA) return falha(`A senha precisa ter pelo menos ${MIN_SENHA} caracteres.`, '#login-senha');
+  if (cadastro && senha !== senha2) return falha('As senhas não são iguais.', '#login-senha2');
   l.enviando = true; renderLogin();
   try {
-    const sessao = await entrarComSenha(email, senha);
+    const sessao = cadastro ? await cadastrar(email, senha) : await entrarComSenha(email, senha);
     l.enviando = false;
-    entrar(sessao.user);
+    if (sessao) { entrar(sessao.user); return; }
+    // Conta criada (ou e-mail já cadastrado: o Supabase não diz, para não expor quem tem conta).
+    Object.assign(l, { modo: 'enviado', erro: '', aviso: '' });
+    renderLogin();
   } catch (e) {
     l.enviando = false;
-    const codigo = e && e.code;
-    l.erro = !navigator.onLine ? 'Sem conexão. O primeiro acesso precisa de internet.'
-      : codigo === 'email_not_confirmed' ? 'E-mail ainda não confirmado. No Supabase, abra Authentication › Users e confirme o usuário.'
-      : codigo === 'over_request_rate_limit' || (e && e.status === 429) ? 'Muitas tentativas. Espere alguns minutos e tente de novo.'
-      : (e && e.status === 400) ? 'E-mail ou senha incorretos.'
-      : 'Não deu para entrar. Tente de novo em instantes.';
-    renderLogin();
-    $('#login-senha').focus();
+    l.naoConfirmado = !cadastro && e && e.code === 'email_not_confirmed';
+    falha(mensagemErroAuth(e), cadastro ? '#login-email' : '#login-senha');
   }
+}
+
+async function reenviarLogin() {
+  const l = estado.login;
+  if (l.enviando) return;
+  const campo = $('#login-email');
+  if (campo) l.email = campo.value.trim().toLowerCase();
+  if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(l.email)) { l.erro = 'Confira o e-mail.'; renderLogin(); return; }
+  l.erro = ''; l.aviso = ''; l.enviando = true; renderLogin();
+  try {
+    await reenviarConfirmacao(l.email);
+    l.aviso = 'E-mail reenviado. Confira a caixa de entrada.';
+  } catch (e) {
+    l.erro = mensagemErroAuth(e);
+  }
+  l.enviando = false; renderLogin();
 }
 
 /** Sessão válida: guarda o usuário (para abrir offline) e carrega os dados. */
@@ -1020,7 +1119,7 @@ function entrar(user) {
   usuario = { id: user.id, email: user.email };
   store.gravar(CHAVES.usuario, usuario);
   semSessao = false;
-  estado.login = { email: '', erro: '', enviando: false };
+  estado.login = { modo: 'entrar', email: '', erro: '', aviso: '', enviando: false };
   if (estado.tela === 'login') {
     history.replaceState({ tela: 'hoje' }, '', '#hoje');
     mostrar('hoje', { animar: false });
@@ -3678,6 +3777,8 @@ const ACOES = {
     irPara(el.dataset.tela);
   },
   voltar: () => voltar(),
+  'login-modo': (el) => trocarModoLogin(el.dataset.modo),
+  'login-reenviar': () => reenviarLogin(),
   sync: () => {
     if (semSessao && !MODO_LOCAL) { history.replaceState({ tela: 'login' }, '', '#login'); mostrar('login', { animar: false }); return; }
     sincronizar({ forcar: true });
@@ -3986,6 +4087,14 @@ function iniciar() {
   if (!usuario) {
     history.replaceState({ tela: 'login' }, '', '#login');
     mostrar('login', { animar: false });
+    if (!MODO_LOCAL) retornoDoEmail().then((r) => {
+      if (!r || estado.tela !== 'login') return;
+      const l = estado.login;
+      Object.assign(l, { modo: 'entrar', erro: '', aviso: '' });
+      if (r === 'confirmado') l.aviso = 'E-mail confirmado. Entre com sua senha.';
+      else l.erro = r === 'expirado' ? 'O link expirou. Entre com sua senha e peça outro e-mail.' : 'Link inválido ou já usado. Tente entrar com sua senha.';
+      renderLogin();
+    });
   } else {
     if (MODO_LOCAL && !cache.settings) { cache = criarSemente(usuario.id); gravarCache(); }
     const alvo = estadoDoHash(location.hash) || { tela: 'hoje' };

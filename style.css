@@ -593,6 +593,9 @@ body.com-sheet #palco { transform: translateY(12px) scale(0.92); border-radius: 
 .rotulo { font-size: 12px; font-weight: 650; color: var(--texto-2); letter-spacing: 0.01em; }
 .msg-erro { font-size: 13px; font-weight: 600; color: var(--alerta); }
 .msg-suave { font-size: 13px; font-weight: 550; color: var(--texto-2); line-height: 1.45; text-align: center; }
+.msg-ok { font-size: 13px; font-weight: 600; color: var(--ok); }
+.login-sub { font-size: 18px; font-weight: 750; color: var(--texto); }
+.link-login { font: inherit; font-weight: 700; color: var(--violeta); padding: 10px 4px; margin: -10px -4px; }
 
 /* 6b. Hoje */
 .dias { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 6px; }
