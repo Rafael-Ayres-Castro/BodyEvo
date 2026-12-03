@@ -51,7 +51,14 @@ const TABELAS = {
   meal_entries:       { conflito: 'id' },
   weekly_checkins:    { conflito: 'user_id,week_number' },
   push_subscriptions: { conflito: 'endpoint', soEnvio: true },
+  // opcional: tabela criada depois (supabase/003_dietas.sql). Sem ela, fica só no aparelho.
+  diets:              { conflito: 'id', opcional: true },
 };
+
+/** A tabela ainda não existe no Supabase (PostgREST: PGRST205; Postgres: 42P01). */
+function tabelaAusente(e) {
+  return !!(e && (e.code === 'PGRST205' || e.code === '42P01'));
+}
 
 /** Lê uma tabela inteira, em páginas de 1000 linhas. A RLS devolve só as do usuário. */
 async function buscarTabela(tabela) {
@@ -67,9 +74,13 @@ async function buscarTabela(tabela) {
   }
 }
 
+/** Tudo do usuário. Uma tabela opcional que ainda não existe volta como null. */
 async function buscarTudo() {
   const nomes = Object.keys(TABELAS).filter((t) => !TABELAS[t].soEnvio);
-  const res = await Promise.all(nomes.map(buscarTabela));
+  const res = await Promise.all(nomes.map((t) => buscarTabela(t).catch((e) => {
+    if (TABELAS[t].opcional && tabelaAusente(e)) return null;
+    throw e;
+  })));
   const dados = {};
   nomes.forEach((t, i) => { dados[t] = res[i]; });
   return dados;
@@ -219,6 +230,7 @@ const CHAVES = {
   usuario: 'rumo.usuario',
   resumo: 'rumo.resumo_dispensado',
   push: 'rumo.push',
+  soLocal: 'rumo.so_local',   // tabelas opcionais que ainda não existem no servidor: { diets: true }
 };
 
 const store = {
@@ -240,7 +252,7 @@ const store = {
 function cacheVazio() {
   return {
     settings: null, kcal_targets: [], macro_goals: [], daily_logs: [],
-    foods: [], meal_types: [], meal_entries: [], weekly_checkins: [],
+    foods: [], meal_types: [], meal_entries: [], weekly_checkins: [], diets: [],
   };
 }
 
@@ -248,6 +260,7 @@ let usuario = store.ler(CHAVES.usuario, null);          // { id, email }
 if (MODO_LOCAL && !usuario) usuario = { id: ID_LOCAL, email: null, local: true };
 let cache = Object.assign(cacheVazio(), store.ler(CHAVES.cache, {}));
 let fila = store.ler(CHAVES.fila, []);
+let soLocal = store.ler(CHAVES.soLocal, {});
 let sincronizando = false;
 let erroSync = false;
 let semSessao = false;
@@ -313,8 +326,12 @@ async function processarFila() {
         if (op.op === 'upsert') await salvarLinha(op.tabela, op.linha);
         else if (op.op === 'delete') await removerLinha(op.tabela, op.id);
       } catch (e) {
-        if (!erroPermanente(e)) throw e;
-        console.error('Operação descartada pelo servidor', op, e);
+        if (TABELAS[op.tabela] && TABELAS[op.tabela].opcional && tabelaAusente(e)) {
+          // A linha continua no aparelho; sobe quando a tabela existir (baixarDoServidor).
+          soLocal[op.tabela] = true;
+          store.gravar(CHAVES.soLocal, soLocal);
+        } else if (!erroPermanente(e)) throw e;
+        else console.error('Operação descartada pelo servidor', op, e);
       }
       fila.shift();
       gravarFila();
@@ -354,8 +371,21 @@ async function baixarDoServidor({ forcar = false } = {}) {
   ultimoDownload = Date.now();
 
   if (!dados.settings.length) { primeiroAcesso(); return; }
+  // Tabelas opcionais: sem a tabela, vale o que está no aparelho; quando ela aparece,
+  // o que ficou só aqui sobe.
+  const reenviar = [];
+  Object.keys(TABELAS).filter((t) => TABELAS[t].opcional).forEach((t) => {
+    if (dados[t] === null) { dados[t] = cache[t] || []; soLocal[t] = true; return; }
+    if (!soLocal[t]) return;
+    const noServidor = new Set(dados[t].map((l) => l.id));
+    (cache[t] || []).forEach((l) => { if (!noServidor.has(l.id)) { dados[t].push(l); reenviar.push([t, l]); } });
+    delete soLocal[t];
+  });
+  store.gravar(CHAVES.soLocal, soLocal);
   cache = normalizarDados(dados);
   gravarCache();
+  reenviar.forEach(([t, l]) => enfileirarUpsert(t, { ...l, user_id: usuario.id }));
+  if (reenviar.length) processarFila();
   atualizarTelaComDados();
 }
 
@@ -536,7 +566,7 @@ function criarSemente(uid) {
       label_basis: '100g', portion_g: null, unit_g: un, unit_label: unLabel,
       last_grams: ultima, use_count: uso, archived: false,
     })),
-    daily_logs: [], meal_entries: [], weekly_checkins: [],
+    daily_logs: [], meal_entries: [], weekly_checkins: [], diets: [],
   };
 }
 
@@ -712,6 +742,9 @@ const P = {
   atencao: '<path d="M12 7v6M12 17h.01"/>',
   busca: '<circle cx="11" cy="11" r="6.5"/><path d="m16 16 4 4"/>',
   codigo: '<path d="M4 7V5h3M17 5h3v2M20 17v2h-3M7 19H4v-2M8 8v8M11 8v8M14 8v8M17 8v8"/>',
+  prato: '<circle cx="12" cy="13" r="7.5"/><circle cx="12" cy="13" r="3.5"/><path d="M12 3v2"/>',
+  lista: '<path d="M9 6h11M9 12h11M9 18h11"/><path d="m3.5 6 1.2 1.2L7 5M3.5 12l1.2 1.2L7 11M3.5 18l1.2 1.2L7 17"/>',
+  copiar: '<rect x="8" y="8" width="12" height="12" rx="3"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/>',
 };
 const PONTOS = '<svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5.5" cy="12" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="18.5" cy="12" r="1.8"/></svg>';
 
@@ -894,6 +927,115 @@ function nomeRefeicao(mealId) {
   if (mealId === OUTROS) return 'Outros';
   const m = derivados().refeicoes.get(mealId);
   return m ? m.name : 'Refeição';
+}
+
+/* ---------- Dietas ----------
+   Uma dieta é um plano: por refeição, quais alimentos e quantos gramas (meals, jsonb).
+   Com uma dieta em uso, a refeição ainda vazia de um dia (a partir de started_on) aparece
+   "prevista" e abre com esses alimentos para confirmar. Só a confirmação grava em
+   meal_entries, com os valores por 100 g do alimento naquele momento. */
+
+const porHorario = (a, b) => String(a.default_time || '99').localeCompare(String(b.default_time || '99')) || (a.sort - b.sort);
+
+function dietaAtiva() { return cache.diets.find((d) => d.active) || null; }
+function dietaPorId(id) { return cache.diets.find((d) => d.id === id) || null; }
+
+/** Itens de uma refeição na dieta (lista crua: { id, food_id, food_name, grams }). */
+function itensDaDieta(d, mealId) {
+  const r = d && Array.isArray(d.meals) ? d.meals.find((m) => m.meal_type_id === mealId) : null;
+  return r && Array.isArray(r.items) ? r.items : [];
+}
+
+/** Item da dieta com os valores por 100 g do alimento, no formato de meal_entries. */
+function itemDietaComValores(it) {
+  const f = it.food_id && derivados().alimentos.get(it.food_id);
+  if (!f) return null;
+  return {
+    id: it.id, food_id: f.id, food_name: f.name, grams: num(it.grams) || 0,
+    kcal_100g: num(f.kcal_100g), protein_100g: num(f.protein_100g), carb_100g: num(f.carb_100g), fat_100g: num(f.fat_100g),
+  };
+}
+const itensDietaValores = (d, mealId) => itensDaDieta(d, mealId).map(itemDietaComValores).filter(Boolean);
+
+/** Refeições que a tela da dieta mostra: todas as cadastradas, na ordem do horário. */
+function refeicoesDaDieta() { return [...cache.meal_types].sort(porHorario); }
+
+function totaisDieta(d) {
+  return R.somarItens(refeicoesDaDieta().flatMap((m) => itensDietaValores(d, m.id)));
+}
+
+/** Plano do dia para uma refeição: só com dieta em uso, no período dela e com a refeição ainda vazia. */
+function planoDaRefeicao(data, mealId) {
+  const d = dietaAtiva();
+  if (!d || !mealId || mealId === OUTROS) return null;
+  if (d.started_on && data < d.started_on) return null;
+  if (itensDaRefeicao(data, mealId).length) return null;
+  const itens = itensDietaValores(d, mealId);
+  return itens.length ? { dieta: d, itens } : null;
+}
+
+/** Grava a dieta (linha inteira) e envia. */
+function salvarDieta(d, campos) {
+  const linha = gravarLinha('diets', { ...d, ...campos });
+  processarFila();
+  return linha;
+}
+
+/** Troca os itens de uma refeição da dieta; refeições que ficam vazias saem do plano. */
+function mudarItensDieta(dietaId, mealId, fn) {
+  const d = dietaPorId(dietaId);
+  if (!d) return null;
+  const meals = (Array.isArray(d.meals) ? d.meals : []).map((m) => ({ ...m, items: (m.items || []).slice() }));
+  let r = meals.find((m) => m.meal_type_id === mealId);
+  if (!r) { r = { meal_type_id: mealId, items: [] }; meals.push(r); }
+  r.items = fn(r.items);
+  return salvarDieta(d, { meals: meals.filter((m) => m.items.length) });
+}
+
+/** Último dia (até hoje) em que a refeição teve alimentos registrados. */
+function ultimoDiaComRefeicao(mealId) {
+  let ult = null;
+  cache.meal_entries.forEach((e) => { if (e.meal_type_id === mealId && e.food_id && (!ult || e.date > ult)) ult = e.date; });
+  return ult;
+}
+function ultimoDiaComRegistro() {
+  let ult = null;
+  cache.meal_entries.forEach((e) => { if (e.food_id && e.meal_type_id && (!ult || e.date > ult)) ult = e.date; });
+  return ult;
+}
+const paraItemDieta = (e) => ({ id: novoId(), food_id: e.food_id, food_name: e.food_name, grams: arred(num(e.grams) || 0, 1) });
+
+/**
+ * Confirma a refeição prevista: grava os itens da dieta como comidos. O horário é o sugerido
+ * da refeição; se ele ainda não chegou (comeu antes), agora. Devolve as linhas criadas.
+ */
+function confirmarPlano(data, mealId) {
+  const plano = planoDaRefeicao(data, mealId);
+  if (!plano) return [];
+  const meal = derivados().refeicoes.get(mealId);
+  let quando = Date.now();
+  const hora = meal && meal.default_time ? meal.default_time : (data === R.hojeSP() ? null : '12:00');
+  if (hora) quando = Math.min(quando, new Date(`${data}T${hora}:00-03:00`).getTime());   // São Paulo
+  const novas = plano.itens.map((it, i) => ({
+    id: novoId(), user_id: usuario.id, date: data, meal_type_id: mealId, food_id: it.food_id, food_name: it.food_name,
+    grams: arred(it.grams, 1), kcal_100g: it.kcal_100g, protein_100g: it.protein_100g, carb_100g: it.carb_100g, fat_100g: it.fat_100g,
+    created_at: new Date(quando + i * 1000).toISOString(),   // 1 s entre itens mantém a ordem da dieta
+  }));
+  cache.meal_entries.push(...novas);
+  gravarCache();
+  novas.forEach((e) => enfileirarUpsert('meal_entries', e));
+  novas.forEach((e) => {
+    const f = derivados().alimentos.get(e.food_id);
+    if (f) gravarLinha('foods', { ...f, use_count: (num(f.use_count) || 0) + 1 });
+  });
+  processarFila();
+  return novas;
+}
+
+function desfazerConfirmacao(novas) {
+  novas.forEach((e) => apagarLinha('meal_entries', e.id));
+  processarFila();
+  renderTelaAtual();
 }
 
 /* ---------- Avisos (toast) ---------- */
@@ -1124,7 +1266,7 @@ async function reenviarLogin() {
 /** Sessão válida: guarda o usuário (para abrir offline) e carrega os dados. */
 function entrar(user) {
   if (usuario && usuario.id !== user.id) {
-    cache = cacheVazio(); fila = []; gravarCache(); gravarFila();
+    cache = cacheVazio(); fila = []; soLocal = {}; gravarCache(); gravarFila(); store.apagar(CHAVES.soLocal);
   }
   usuario = { id: user.id, email: user.email };
   store.gravar(CHAVES.usuario, usuario);
@@ -1139,9 +1281,10 @@ function entrar(user) {
 
 async function sair() {
   if (fila.length && !confirm(`Há ${fila.length} alteração(ões) ainda não enviadas. Se sair agora, elas se perdem. Sair mesmo assim?`)) return;
+  if (soLocal.diets && cache.diets.length && !confirm('Suas dietas estão só neste aparelho (falta rodar supabase/003_dietas.sql). Se sair agora, elas se perdem. Sair mesmo assim?')) return;
   await sairDaConta();
-  cache = cacheVazio(); fila = []; usuario = null;
-  store.apagar(CHAVES.usuario); gravarCache(); gravarFila();
+  cache = cacheVazio(); fila = []; usuario = null; soLocal = {};
+  store.apagar(CHAVES.usuario); store.apagar(CHAVES.soLocal); gravarCache(); gravarFila();
   history.replaceState({ tela: 'login' }, '', '#login');
   mostrar('login', { animar: false });
 }
@@ -1282,6 +1425,7 @@ function renderHoje() {
 
     <div class="secao-titulo"><h2 class="h2-20">Refeições</h2>
       <button type="button" class="link hit" data-acao="ir" data-tela="alimentos">Meus alimentos</button></div>
+    ${pilulaDietaHTML(data)}
     <div class="lt-slot"></div>
     ${refeicoesVerticalHTML(data)}
     <button type="button" class="btn-fantasma press" data-acao="aba" data-aba="ajustes">${ic(P.mais, 18, 2)}Refeição extra ou editar refeições</button>
@@ -1304,6 +1448,18 @@ function renderHoje() {
 
   if (entrada) entrarEnergia(entrada);
   else if (antes && antes.anel !== null) animarValores(el, antes);
+}
+
+/** Dieta em uso, acima das refeições: nome, quantas faltam confirmar e o total previsto. */
+function pilulaDietaHTML(data) {
+  const d = dietaAtiva();
+  if (!d || (d.started_on && data < d.started_on)) return '';
+  const pendentes = refeicoesDoDia(data).filter((m) => planoDaRefeicao(data, m.id)).length;
+  const sub = pendentes ? `${pendentes} ${pendentes === 1 ? 'prevista' : 'previstas'} para confirmar` : 'Tudo confirmado';
+  return `<button type="button" class="dieta-pilula press" data-acao="abrir-dieta" data-id="${d.id}">
+    <span class="icone-32 icone-violeta">${ic(P.prato, 18)}</span>
+    <span class="cl-texto"><span class="dp-titulo">${esc(d.name)}</span><span class="cl-sub num">${sub}</span></span>
+    <span class="dp-kcal num">${fmt.int(totaisDieta(d).kcal)}<small> kcal</small></span>${ic(P.avancar, 16, 2.2, ' class="chevron"')}</button>`;
 }
 
 /** Horário real da refeição: o do primeiro item salvo (null se ainda não comeu). */
@@ -1479,6 +1635,23 @@ function refeicoesVerticalHTML(data) {
     const art = artigo(m.name);
     const tempo = `<span class="ltv-tempo" aria-hidden="true"><span class="ltv-hora num">${m.default_time || ''}</span></span>
       <span class="ltv-ponto" aria-hidden="true"></span>`;
+    const plano = !itens.length ? planoDaRefeicao(data, m.id) : null;
+    if (plano) {
+      const ehAgora = atual && atual.id === m.id;
+      const t = R.somarItens(plano.itens);
+      const n = plano.itens.length;
+      const entrou = estado.desconfirmou === m.id ? ' entrou' : '';
+      return `<li class="ltv-item is-prevista${ehAgora ? ' is-agora' : ''}">${tempo}
+      <div class="ltv-cartao is-prevista${entrou}">
+        <button type="button" class="ltv-corpo press" data-acao="abrir-refeicao" data-meal="${m.id}" data-data="${data}"
+          aria-label="${nome}, prevista na dieta: ${n} ${n === 1 ? 'alimento' : 'alimentos'}, ${fmt.int(t.kcal)} kcal. Toque para conferir. Segure para mudar o horário.">
+          <span class="ltv-l1"><span class="ltv-nome">${nome}</span><span class="ltv-kcal num">${fmt.int(t.kcal)}<small> kcal</small></span></span>
+          <span class="ltv-prevista">Prevista · ${n} ${n === 1 ? 'alimento' : 'alimentos'}</span>
+        </button>
+        <button type="button" class="ltv-mais ltv-ok press" data-acao="plano-confirmar" data-meal="${m.id}" data-data="${data}"
+          aria-label="Confirmar que comeu ${art} ${esc(minuscula(m.name))} como na dieta"><span>${ic(P.check, 18, 2.6)}</span></button>
+      </div></li>`;
+    }
     if (!itens.length) {
       const ehAgora = atual && atual.id === m.id;
       return `<li class="ltv-item${ehAgora ? ' is-agora' : ''}">${tempo}
@@ -1488,8 +1661,9 @@ function refeicoesVerticalHTML(data) {
           <span class="ltv-add">${ic(P.mais, 15, 2.6)}Adicionar</span></button></li>`;
     }
     const t = R.somarItens(itens);
+    const entrou = estado.confirmou === m.id ? ' entrou' : '';
     return `<li class="ltv-item is-real">${tempo}
-      <div class="ltv-cartao">
+      <div class="ltv-cartao${entrou}">
         <button type="button" class="ltv-corpo press" data-acao="abrir-refeicao" data-meal="${m.id}" data-data="${data}"
           aria-label="${nome}, registrada às ${horaReal(itens)}: ${fmt.int(t.kcal)} kcal, proteína ${fmt.int(t.p)} g, carboidrato ${fmt.int(t.c)} g, gordura ${fmt.int(t.g)} g. Segure para mudar o horário ou apagar.">
           <span class="ltv-l1"><span class="ltv-nome">${nome}</span><span class="ltv-kcal num">${fmt.int(t.kcal)}<small> kcal</small></span></span>
@@ -1498,6 +1672,7 @@ function refeicoesVerticalHTML(data) {
         ${m.id !== OUTROS ? `<button type="button" class="ltv-mais press" data-acao="abrir-add" data-meal="${m.id}" data-data="${data}" aria-label="Adicionar alimento ${art} ${esc(minuscula(m.name))}"><span>${ic(P.mais, 18, 2.4)}</span></button>` : ''}
       </div></li>`;
   }).join('');
+  estado.confirmou = null; estado.desconfirmou = null;
   return `<ol class="ltv" aria-label="Refeições do dia, na ordem dos horários sugeridos">${html}</ol>`;
 }
 
@@ -1810,8 +1985,9 @@ async function atualizarGarmin() {
    Busca ao vivo nos seus alimentos e na TACO; tocar num alimento sobe o painel com a régua
    de gramas. Adicionar não fecha o sheet: o item entra em "Nesta refeição" e dá para seguir. */
 
-function abrirAdd({ mealId = null, data = null, foodId = null } = {}) {
+function abrirAdd({ mealId = null, data = null, foodId = null, dietaId = null } = {}) {
   if (!cache.settings) return;
+  if (dietaId) { abrirAddDieta({ dietaId, mealId, foodId }); return; }
   let dia = data;
   if (!dia) dia = estado.tela === 'refeicao' && estado.refeicao ? estado.refeicao.data : (estado.tela === 'hoje' ? estado.data : R.hojeSP());
   const lista = refeicoesDoDia(dia).filter((m) => m.id !== OUTROS);
@@ -1820,7 +1996,25 @@ function abrirAdd({ mealId = null, data = null, foodId = null } = {}) {
   if (!meal) { const a = refeicaoAgora(lista); meal = a ? a.id : (lista[0] && lista[0].id); }
   const f = foodId ? derivados().alimentos.get(foodId) : null;
   estado.add = { data: dia, mealId: meal, foodId: f ? f.id : null, gramas: f ? gramasSugeridas(f) : '', busca: '', novoItem: null,
-    modo: f ? modoInicial(f, num(gramasSugeridas(f))) : 'g', definindoUn: false, editId: null };
+    modo: f ? modoInicial(f, num(gramasSugeridas(f))) : 'g', definindoUn: false, editId: null, dietaId: null };
+  mostrarAdd(f);
+}
+
+/** Sheet de adicionar montando a dieta: o item vai para o plano da refeição, não para o dia. */
+function abrirAddDieta({ dietaId, mealId = null, foodId = null, editId = null, gramas = null }) {
+  const d = dietaPorId(dietaId);
+  if (!d) return;
+  const lista = refeicoesDaDieta();
+  const meal = mealId && derivados().refeicoes.has(mealId) ? mealId : (lista[0] && lista[0].id);
+  const f = foodId ? derivados().alimentos.get(foodId) : null;
+  const g = gramas !== null ? paraCampo(gramas, 1) : (f ? gramasSugeridas(f) : '');
+  estado.add = { data: R.hojeSP(), mealId: meal, foodId: f ? f.id : null, gramas: g, busca: '', novoItem: null,
+    modo: f ? modoInicial(f, num(g)) : 'g', definindoUn: false, editId, dietaId };
+  if (editId) { abrirEditarAdd(f, num(g) || 0, nomeRefeicao(meal), `Dieta · ${d.name}`); return; }
+  mostrarAdd(f);
+}
+
+function mostrarAdd(f) {
   $('#add-busca').value = '';
   $('#sheet-add').classList.remove('is-editando');
   renderAdd();
@@ -1846,7 +2040,7 @@ function alimentoDoAdd() {
   const a = estado.add;
   if (!a) return null;
   const f = a.foodId ? derivados().alimentos.get(a.foodId) : null;
-  if (!a.editId) return f || null;
+  if (!a.editId || a.dietaId) return f || null;
   const e = cache.meal_entries.find((x) => x.id === a.editId);
   if (!e) return null;
   return { ...(f || {}), id: f ? f.id : null, name: e.food_name || (f && f.name) || 'Alimento', last_grams: null,
@@ -1863,11 +2057,15 @@ function abrirEditarItem(id) {
   const f = e.food_id ? derivados().alimentos.get(e.food_id) : null;
   const g = num(e.grams) || 0;
   estado.add = { data: e.date, mealId: e.meal_type_id, foodId: f ? f.id : null, gramas: paraCampo(g, 1), busca: '', novoItem: null,
-    modo: f ? modoInicial(f, g) : 'g', definindoUn: false, editId: e.id };
+    modo: f ? modoInicial(f, g) : 'g', definindoUn: false, editId: e.id, dietaId: null };
+  abrirEditarAdd(f, g, nomeRefeicao(e.meal_type_id), e.date === R.hojeSP() ? 'Hoje' : dataMedia(e.date));
+}
+
+function abrirEditarAdd(f, g, refeicao, quando) {
   const sheet = $('#sheet-add');
   sheet.classList.add('is-editando');
   $('#add-h').textContent = 'Editar alimento';
-  $('#add-sub').textContent = `${nomeRefeicao(e.meal_type_id)} · ${e.date === R.hojeSP() ? 'Hoje' : dataMedia(e.date)}`;
+  $('#add-sub').textContent = `${refeicao} · ${quando}`;
   $('#add-lista').innerHTML = '';
   $('#add-painel').classList.remove('is-aberto');
   renderAddPainel();
@@ -1877,6 +2075,21 @@ function abrirEditarItem(id) {
 
 function salvarEdicaoItem() {
   const a = estado.add;
+  if (a.dietaId) {
+    const g = num(a.gramas);
+    if (!g || g <= 0) return;
+    const d = dietaPorId(a.dietaId);
+    const antes = d && d.meals;
+    mudarItensDieta(a.dietaId, a.mealId, (itens) => itens.map((it) => (it.id === a.editId ? { ...it, grams: arred(g, 1) } : it)));
+    vibrar(10);
+    fecharSheet();
+    renderTelaAtual();
+    const f = alimentoDoAdd();
+    aviso(`${f ? f.name : 'Alimento'} · ${fmt.ate1(arred(g, 1))} g na dieta`, {
+      acao: 'Desfazer', fn: () => { const x = dietaPorId(a.dietaId); if (x) salvarDieta(x, { meals: antes }); renderTelaAtual(); },
+    });
+    return;
+  }
   const e = cache.meal_entries.find((x) => x.id === a.editId);
   const g = num(a.gramas);
   if (!e || !g || g <= 0) return;
@@ -1896,10 +2109,11 @@ function salvarEdicaoItem() {
 
 function renderAdd() {
   const a = estado.add;
-  const lista = refeicoesDoDia(a.data).filter((m) => m.id !== OUTROS);
+  const d = a.dietaId && dietaPorId(a.dietaId);
+  const lista = d ? refeicoesDaDieta() : refeicoesDoDia(a.data).filter((m) => m.id !== OUTROS);
   const meal = derivados().refeicoes.get(a.mealId);
   $('#add-h').textContent = meal ? `Adicionar ${artigo(meal.name)} ${minuscula(meal.name)}` : 'Adicionar';
-  $('#add-sub').textContent = a.data === R.hojeSP() ? 'Hoje' : dataMedia(a.data);
+  $('#add-sub').textContent = d ? `Dieta · ${d.name}` : (a.data === R.hojeSP() ? 'Hoje' : dataMedia(a.data));
   $('#add-refeicoes').innerHTML = lista.map((m) => `<button type="button" class="chip-ref press" data-acao="add-refeicao" data-meal="${m.id}" aria-pressed="${m.id === a.mealId}">${esc(curto(m.name))}</button>`).join('');
   renderAddLista();
   renderAddPainel();
@@ -1965,20 +2179,40 @@ function linhaAlimentoHTML({ acao, dados, nome, q, kcal, p, c, g, origem = '', s
 /** "Nesta refeição": o que já foi adicionado, com as kcal de cada item e o total. */
 function nestaRefeicaoHTML() {
   const a = estado.add;
-  const itens = itensDaRefeicao(a.data, a.mealId);
-  if (!itens.length) return '';
+  const naDieta = !!a.dietaId;
+  const itens = naDieta ? itensDietaValores(dietaPorId(a.dietaId), a.mealId) : itensDaRefeicao(a.data, a.mealId);
+  if (!itens.length) return naDieta ? '' : naDietaHTML();
   const t = R.somarItens(itens);
   const linhas = itens.map((e) => {
     const v = R.macrosDoItem(e.grams, e);
     return `<li class="nr-item${a.novoItem === e.id ? ' entrou' : ''}">
       <span class="nr-texto"><span class="nr-nome">${esc(e.food_name || 'Alimento')}</span><span class="nr-sub num"><span class="nr-g">${fmt.ate1(num(e.grams))} g</span>${macrosIcHTML(v, { int: true })}</span></span>
       <span class="nr-kcal num">${fmt.int(v.kcal)}<small> kcal</small></span>
-      <button type="button" class="nr-tirar press hit" data-acao="add-tirar" data-id="${e.id}" aria-label="Tirar ${esc(e.food_name || 'item')}">${ic(P.menos, 14, 2.6)}</button></li>`;
+      <button type="button" class="nr-tirar press hit" data-acao="${naDieta ? 'dieta-tirar' : 'add-tirar'}" data-id="${e.id}" aria-label="Tirar ${esc(e.food_name || 'item')}">${ic(P.menos, 14, 2.6)}</button></li>`;
   }).join('');
   a.novoItem = null;
-  return `<section class="nesta" aria-label="Nesta refeição">
-    <div class="nesta-topo"><h2>Nesta refeição</h2><span class="nesta-total num"><b>${fmt.int(t.kcal)}</b> kcal ${macrosIcHTML(t, { int: true })}</span></div>
-    <ol class="nesta-lista">${linhas}</ol></section>`;
+  return `<section class="nesta" aria-label="${naDieta ? 'Na dieta' : 'Nesta refeição'}">
+    <div class="nesta-topo"><h2>${naDieta ? 'Na dieta' : 'Nesta refeição'}</h2><span class="nesta-total num"><b>${fmt.int(t.kcal)}</b> kcal ${macrosIcHTML(t, { int: true })}</span></div>
+    <ol class="nesta-lista">${linhas}</ol></section>${naDieta ? '' : naDietaHTML()}`;
+}
+
+/** Adicionando ao dia numa refeição que tem dieta: o que está previsto e ainda não entrou, a um toque. */
+function naDietaHTML() {
+  const a = estado.add;
+  const d = dietaAtiva();
+  if (!d || (d.started_on && a.data < d.started_on)) return '';
+  const ja = new Set(itensDaRefeicao(a.data, a.mealId).map((e) => e.food_id));
+  const faltam = itensDietaValores(d, a.mealId).filter((it) => !ja.has(it.food_id));
+  if (!faltam.length) return '';
+  return `<h3 class="lista-sec">Na sua dieta <small>${esc(d.name)}</small></h3>
+    ${faltam.map((it) => {
+      const v = R.macrosDoItem(it.grams, it);
+      return `<button type="button" class="ali press" data-acao="add-da-dieta" data-id="${it.food_id}" data-g="${it.grams}" aria-pressed="${it.food_id === a.foodId}">
+        <span class="ali-texto"><span class="ali-nome">${esc(it.food_name)}</span>
+          <span class="ali-macros num"><span class="ali-origem">${fmt.ate1(it.grams)} g</span>${macrosIcHTML(v, { int: true })}</span></span>
+        <span class="ali-kcal num"><b>${fmt.int(v.kcal)}</b><small>kcal</small></span>
+        <span class="ali-check" aria-hidden="true">${ic(P.check, 14, 3)}</span></button>`;
+    }).join('')}`;
 }
 
 /** Seção "Tabela TACO" abaixo dos resultados de uma busca. */
@@ -2121,10 +2355,11 @@ function atualizarAddResultado() {
   $('#add-c').textContent = `${fmt.ate1(v.c)} g`;
   $('#add-g').textContent = `${fmt.ate1(v.g)} g`;
   const meal = derivados().refeicoes.get(a.mealId);
-  const antesMeal = R.somarItens(itensDaRefeicao(a.data, a.mealId)).kcal;
-  const dia = totaisDo(a.data).kcal;
+  const dieta = a.dietaId && dietaPorId(a.dietaId);
+  const antesMeal = R.somarItens(dieta ? itensDietaValores(dieta, a.mealId) : itensDaRefeicao(a.data, a.mealId)).kcal;
+  const dia = dieta ? totaisDieta(dieta).kcal : totaisDo(a.data).kcal;
   // Ao editar, a diferença é contra o que o item já soma.
-  const item = a.editId && cache.meal_entries.find((x) => x.id === a.editId);
+  const item = a.editId && !dieta && cache.meal_entries.find((x) => x.id === a.editId);
   const muda = v.kcal - (item ? R.macrosDoItem(item.grams, item).kcal : 0);
   const un = num(f.unit_g);
   const qtd = a.modo === 'un' && un ? `${fmt.int(Math.round(g / un))} ${f.unit_label || 'un'} (${fmt.ate1(g)} g)` : `${fmt.ate1(g)} g`;
@@ -2136,8 +2371,8 @@ function atualizarAddResultado() {
   }
   // Editando: só "Salvar", sem mais nada no botão.
   if (a.editId) { $('#add-cta-l1').textContent = 'Salvar'; $('#add-delta').textContent = ''; $('#add-cta').disabled = !(g > 0); return; }
-  $('#add-cta-l1').textContent = `Adicionar ${qtd} · ${fmt.int(v.kcal)} kcal`;
-  $('#add-delta').textContent = `${meal ? curto(meal.name) : nomeRefeicao(a.mealId)} ${fmt.int(antesMeal)} → ${fmt.int(antesMeal + muda)} · dia ${fmt.int(dia + muda)} de ${fmt.int(metaKcalEm(a.data))} kcal`;
+  $('#add-cta-l1').textContent = `${dieta ? 'Pôr na dieta' : 'Adicionar'} ${qtd} · ${fmt.int(v.kcal)} kcal`;
+  $('#add-delta').textContent = `${meal ? curto(meal.name) : nomeRefeicao(a.mealId)} ${fmt.int(antesMeal)} → ${fmt.int(antesMeal + muda)} · ${dieta ? 'dieta' : 'dia'} ${fmt.int(dia + muda)} de ${fmt.int(metaKcalEm(a.data))} kcal`;
   $('#add-cta').disabled = !(g > 0);
 }
 
@@ -2147,6 +2382,7 @@ function confirmarAdd() {
   const f = derivados().alimentos.get(a.foodId);
   const g = num(a.gramas);
   if (!f || !g || g <= 0) return;
+  if (a.dietaId) { porNaDieta(f, g); return; }
   const entrada = {
     id: novoId(), user_id: usuario.id, date: a.data, meal_type_id: a.mealId, food_id: f.id, food_name: f.name,
     grams: arred(g, 1), kcal_100g: num(f.kcal_100g), protein_100g: num(f.protein_100g),
@@ -2168,6 +2404,40 @@ function confirmarAdd() {
   aviso(`${f.name} · ${fmt.int(R.macrosDoItem(g, f).kcal)} kcal`, {
     acao: 'Desfazer',
     fn: () => { apagarLinha('meal_entries', entrada.id); processarFila(); renderTelaAtual(); if (estado.add && sheetAtual === $('#sheet-add')) renderAddLista(); },
+  });
+}
+
+function tirarDaDieta(dietaId, mealId, itemId) {
+  const d = dietaPorId(dietaId);
+  const it = d && itensDaDieta(d, mealId).find((x) => x.id === itemId);
+  if (!it) return;
+  const antes = d.meals;
+  mudarItensDieta(dietaId, mealId, (itens) => itens.filter((x) => x.id !== itemId));
+  vibrar(8);
+  renderTelaAtual();
+  aviso(`${it.food_name || 'Item'} saiu da dieta`, {
+    acao: 'Desfazer',
+    fn: () => { const x = dietaPorId(dietaId); if (x) salvarDieta(x, { meals: antes }); renderTelaAtual(); if (estado.add && sheetAtual === $('#sheet-add')) renderAddLista(); },
+  });
+}
+
+/** Adiciona o alimento ao plano da refeição na dieta; o sheet fica aberto para o próximo. */
+function porNaDieta(f, g) {
+  const a = estado.add;
+  const item = { id: novoId(), food_id: f.id, food_name: f.name, grams: arred(g, 1) };
+  mudarItensDieta(a.dietaId, a.mealId, (itens) => [...itens, item]);
+  vibrar(10);
+  a.foodId = null; a.busca = ''; a.novoItem = item.id;
+  estado.dietaNovoItem = item.id;
+  $('#add-busca').value = '';
+  renderAddPainel();
+  renderAddLista();
+  $('#add-lista').scrollTo({ top: 0, behavior: semMovimento() ? 'auto' : 'smooth' });
+  renderTelaAtual();
+  const dietaId = a.dietaId; const mealId = a.mealId;
+  aviso(`${f.name} · ${fmt.ate1(arred(g, 1))} g na dieta`, {
+    acao: 'Desfazer',
+    fn: () => { mudarItensDieta(dietaId, mealId, (itens) => itens.filter((x) => x.id !== item.id)); renderTelaAtual(); if (estado.add && sheetAtual === $('#sheet-add')) renderAddLista(); },
   });
 }
 
@@ -2273,18 +2543,20 @@ function renderRefeicao() {
   const r = estado.refeicao;
   if (!r || !cache.settings) { el.innerHTML = ''; return; }
   const itens = itensDaRefeicao(r.data, r.mealId);
-  const meal = derivados().refeicoes.get(r.mealId);
   const nome = nomeRefeicao(r.mealId);
+  const plano = itens.length ? null : planoDaRefeicao(r.data, r.mealId);
+  if (plano) { renderRefeicaoPrevista(el, r, nome, plano); return; }
   const real = horaReal(itens);
   const ed = estado.editandoItens;
+  const ajustando = ed && estado.ajustandoPlano;
   const linhas = itens.map((e) => {
     const v = R.macrosDoItem(e.grams, e);
     const nomeItem = esc(e.food_name || 'Alimento');
     const q = quantidadeItem(e);
     return `<div class="item-wrap" data-id="${e.id}">
       <div class="item-apagar-fundo" aria-hidden="true">Apagar</div>
-      <div class="item-linha" data-deslizar role="button" tabindex="0" data-id="${e.id}"
-        aria-label="${nomeItem}: ${q.texto}, ${fmt.int(v.kcal)} kcal, proteína ${fmt.ate1(v.p)} g, carboidrato ${fmt.ate1(v.c)} g, gordura ${fmt.ate1(v.g)} g. Segure para editar.">
+      <div class="item-linha" data-deslizar role="button" tabindex="0" data-id="${e.id}"${ed ? ' data-acao="item-editar"' : ''}
+        aria-label="${nomeItem}: ${q.texto}, ${fmt.int(v.kcal)} kcal, proteína ${fmt.ate1(v.p)} g, carboidrato ${fmt.ate1(v.c)} g, gordura ${fmt.ate1(v.g)} g. ${ed ? 'Toque' : 'Segure'} para editar.">
         <div class="il-texto">
           <span class="il-l1"><span class="il-nome">${nomeItem}</span><span class="il-kcal num">${fmt.int(v.kcal)}<small> kcal</small></span></span>
           <span class="il-qtd num">${q.html}</span>
@@ -2303,12 +2575,56 @@ function renderRefeicao() {
       <h1 class="titulo">${esc(nome)}</h1>
     </header>
     <section class="cartao total-refeicao" aria-label="Total da refeição" id="ref-total"></section>
+    ${ajustando ? `<p class="dica surgir">${ic(P.lista, 18)}<span>Registrada como na dieta. Toque num alimento para mudar a quantidade, na lixeira para tirar, e adicione o que mais comeu.</span></p>` : ''}
     <div class="itens-titulo"><h2>${itens.length} ${itens.length === 1 ? 'alimento' : 'alimentos'}</h2>
-      <span class="cc-hint">${ed ? 'toque na lixeira para apagar' : 'segure para editar'}</span></div>
+      <span class="cc-hint">${ed ? 'toque para mudar · lixeira apaga' : 'segure para editar'}</span></div>
     ${itens.length ? `<section class="itens">${linhas}</section>` : '<div class="cartao"><p class="texto-14">Nenhum alimento nesta refeição ainda.</p></div>'}
     ${r.mealId !== OUTROS ? `<button type="button" class="btn-add-alimento press" data-acao="abrir-add" data-meal="${r.mealId}">${ic(P.mais, 18, 2.4)}Adicionar alimento</button>` : ''}
+    ${ajustando ? '<button type="button" class="btn-principal press" data-acao="refeicao-editar">Pronto</button>' : ''}
     <p class="nota-rodape">Segure um alimento para mudar a quantidade. Deslize para a esquerda para apagar.</p>`;
   atualizarTotalRefeicao();
+}
+
+/**
+ * Refeição ainda vazia com dieta em uso: mostra o que está previsto e pergunta se foi isso.
+ * "Sim" grava como está; "Teve alterações" grava e abre a refeição para ajustar.
+ */
+function renderRefeicaoPrevista(el, r, nome, plano) {
+  const meal = derivados().refeicoes.get(r.mealId);
+  const t = R.somarItens(plano.itens);
+  const linhas = plano.itens.map((e) => {
+    const v = R.macrosDoItem(e.grams, e);
+    const q = quantidadeItem(e);
+    return `<div class="item-wrap"><div class="item-linha is-prevista">
+        <div class="il-texto">
+          <span class="il-l1"><span class="il-nome">${esc(e.food_name)}</span><span class="il-kcal num">${fmt.int(v.kcal)}<small> kcal</small></span></span>
+          <span class="il-qtd num">${q.html}</span>
+          <span class="il-macros num">${macrosPilulasHTML(v)}</span>
+        </div></div></div>`;
+  }).join('');
+  el.innerHTML = `
+    <div class="barra-topo">
+      <button type="button" class="btn-circ press" data-acao="voltar" aria-label="Voltar">${ic(P.voltar, 20, 2.2)}</button>
+      <button type="button" class="btn-claro press" data-acao="abrir-dieta" data-id="${plano.dieta.id}">${esc(plano.dieta.name)}</button>
+    </div>
+    <header class="cabecalho cabecalho-pilha">
+      <p class="sobretitulo num">${dataMedia(r.data)}${meal && meal.default_time ? ' · prevista às ' + meal.default_time : ''}</p>
+      <h1 class="titulo">${esc(nome)}</h1>
+    </header>
+    <section class="cartao total-refeicao" aria-label="Total previsto" id="ref-total"></section>
+    <div class="itens-titulo"><h2>${plano.itens.length} ${plano.itens.length === 1 ? 'alimento previsto' : 'alimentos previstos'}</h2>
+      <span class="cc-hint">pela dieta</span></div>
+    <section class="itens">${linhas}</section>
+    <section class="cartao conferir" aria-labelledby="conferir-h">
+      <div class="conferir-topo">
+        <h2 id="conferir-h" class="h2-16">Você comeu isso?</h2>
+        <p class="texto-14">Confirme para registrar ${fmt.int(t.kcal)} kcal ${artigo(nome)} ${esc(minuscula(nome))}. Se mudou alguma coisa, ajuste os alimentos e as quantidades.</p>
+      </div>
+      <button type="button" class="btn-principal press" data-acao="plano-confirmar" data-meal="${r.mealId}" data-data="${r.data}">${ic(P.check, 20, 2.4)}Sim, comi isso</button>
+      <button type="button" class="btn-claro press" data-acao="plano-ajustar" data-meal="${r.mealId}" data-data="${r.data}">Teve alterações</button>
+    </section>
+    <p class="nota-rodape">Nada é registrado até você confirmar. Sem confirmar, a refeição não conta nas calorias do dia.</p>`;
+  atualizarTotalRefeicao(plano.itens);
 }
 
 const NOME_MACRO = { p: 'proteína', c: 'carboidrato', g: 'gordura' };
@@ -2455,22 +2771,22 @@ function ligarSegurar(raiz, seletor, disparar) {
 
 function ligarSegurarCartoes() {
   ligarSegurar($('#hoje'), '.lt-cartao, .ltv-corpo, .ltv-cartao.is-vazia', (c) => abrirMenuRefeicao(c.dataset.meal, c.dataset.data));
-  ligarSegurar($('#refeicao'), '.item-linha', (c) => abrirEditarItem(c.closest('.item-wrap').dataset.id));
+  ligarSegurar($('#refeicao'), '.item-linha[data-deslizar]', (c) => abrirEditarItem(c.closest('.item-wrap').dataset.id));
 }
 
 /** Total da refeição: kcal, divisão das calorias e os três macros em blocos coloridos. */
-function atualizarTotalRefeicao() {
+function atualizarTotalRefeicao(previstos = null) {
   const r = estado.refeicao;
   const box = $('#ref-total');
   if (!box) return;
-  const t = R.somarItens(itensDaRefeicao(r.data, r.mealId));
+  const t = R.somarItens(previstos || itensDaRefeicao(r.data, r.mealId));
   const pk = t.p * 4; const ck = t.c * 4; const gk = t.g * 9;
   const soma = (pk + ck + gk) || 1;
   const pct = (x) => ((x / soma) * 100).toFixed(1) + '%';
   const meta = metaKcalEm(r.data);
   box.innerHTML = `
     <div class="tr-topo" aria-live="polite"><p class="tr-kcal num"><span class="n">${fmt.int(t.kcal)}</span><span class="u">kcal</span></p>
-      <span class="tr-share num">${meta ? Math.round((t.kcal / meta) * 100) : 0}% da meta do dia</span></div>
+      <span class="tr-share num">${previstos ? 'previsto · ' : ''}${meta ? Math.round((t.kcal / meta) * 100) : 0}% da meta do dia</span></div>
     <div class="divisao" role="img" aria-label="Calorias da refeição: ${Math.round(pk / soma * 100)}% proteína, ${Math.round(ck / soma * 100)}% carboidrato, ${Math.round(gk / soma * 100)}% gordura">
       <span class="bg-prot" style="width:${pct(pk)}"></span><span class="bg-carb" style="width:${pct(ck)}"></span><span class="bg-gord" style="width:${pct(gk)}"></span></div>
     <div class="macro-blocos num">
@@ -2493,6 +2809,7 @@ function apagarItem(id) {
 }
 
 /* Deslizar para a esquerda apaga. Só assume o gesto quando o movimento é claramente horizontal. */
+let ultimoArraste = 0;   // o clique que vem logo depois de um arraste não abre o editor
 function ligarDeslizarItens() {
   let g = null;
   const raiz = $('#refeicao');
@@ -2522,6 +2839,7 @@ function ligarDeslizarItens() {
     g = null;
     if (!ativo) return;
     linha.classList.remove('is-arrastando');
+    ultimoArraste = Date.now();
     const veloc = dx / Math.max(1, e.timeStamp - t);
     if (dx < -linha.offsetWidth * 0.35 || (dx < -40 && veloc < -0.5)) {
       linha.style.transform = 'translateX(-100%)';
@@ -3422,6 +3740,7 @@ function renderAjustes() {
       ${linhaAjuste({ acao: 'editar', dados: 'data-ed="kcal"', titulo: 'Meta de calorias', sub: `±${fmt.int(c.ajusteKcal)} quando fora do ritmo${anterior ? ' · era ' + fmt.int(anterior) : ''}`, valor: `${fmt.int(metaAtual)} kcal` })}
       ${linhaAjuste({ acao: 'ir', dados: 'data-tela="metas"', titulo: 'Metas de macros', sub: 'metas e limites por dia', valor: metas.protein ? `P ${fmt.int(num(metas.protein.target_g))} · C ${fmt.int(num(metas.carb.target_g))} · G ${fmt.int(num(metas.fat.target_g))}` : '' })}
       ${linhaAjuste({ acao: 'ir', dados: 'data-tela="alimentos"', titulo: 'Meus alimentos', valor: String(cache.foods.filter((f) => !f.archived).length) })}
+      ${linhaAjuste({ acao: 'ir', dados: 'data-tela="dietas"', titulo: 'Dietas', sub: 'refeições padrão para só confirmar', valor: dietaAtiva() ? esc(dietaAtiva().name) : (cache.diets.length ? 'nenhuma em uso' : '') })}
     </div>
 
     <h2 class="titulo-grupo">Minhas refeições</h2>
@@ -4117,14 +4436,14 @@ async function codigoDeBarras(destino) {
   const noAdd = destino === 'add' && estado.add && sheetAtual === $('#sheet-add');
   if (!d) {
     aviso(`Produto ${codigo} não encontrado. Preencha pelo rótulo.`, { duracao: 6000 });
-    if (noAdd) trocarSheetPorTela('alimento', { id: null, nome: '', voltarAdd: { mealId: estado.add.mealId, data: estado.add.data } });
+    if (noAdd) trocarSheetPorTela('alimento', { id: null, nome: '', voltarAdd: { mealId: estado.add.mealId, data: estado.add.data, dietaId: estado.add.dietaId } });
     return;
   }
   const prefill = { ...d, origem: `Open Food Facts · código ${codigo}. Dados da comunidade: confira com o rótulo.` };
   if (noAdd) {
     const existente = alimentoComNome(d.nome);
     if (existente) { escolherNoAdd(existente); aviso(`${existente.name} já está nos seus alimentos`); return; }
-    trocarSheetPorTela('alimento', { id: null, nome: d.nome, voltarAdd: { mealId: estado.add.mealId, data: estado.add.data }, prefill });
+    trocarSheetPorTela('alimento', { id: null, nome: d.nome, voltarAdd: { mealId: estado.add.mealId, data: estado.add.data, dietaId: estado.add.dietaId }, prefill });
     aviso('Produto encontrado. Confira os valores e salve.');
     return;
   }
@@ -4135,15 +4454,208 @@ async function codigoDeBarras(destino) {
   }
 }
 
+/* ---------- 4p. Dietas ----------
+   Lista das dietas e, em cada uma, as refeições com os alimentos previstos. Usar uma dieta
+   faz cada refeição vazia do dia abrir "prevista", para confirmar ou ajustar. */
+
+function resumoMacrosTexto(t) {
+  return `P ${fmt.int(t.p)} · C ${fmt.int(t.c)} · G ${fmt.int(t.g)}`;
+}
+
+function avisoSoLocal() {
+  return soLocal.diets && !MODO_LOCAL
+    ? `<p class="dica alerta">${ic(P.atencao, 18)}<span>As dietas estão só neste aparelho. Para guardar no Supabase, rode <b>supabase/003_dietas.sql</b> no SQL Editor; o app envia sozinho depois.</span></p>` : '';
+}
+
+function renderDietas() {
+  const el = $('#dietas');
+  if (!cache.settings) { el.innerHTML = ''; return; }
+  const lista = [...cache.diets].sort((a, b) => (b.active - a.active) || a.name.localeCompare(b.name, 'pt-BR'));
+  const meta = metaKcalEm(R.hojeSP());
+  const cartoes = lista.map((d) => {
+    const t = totaisDieta(d);
+    const n = refeicoesDaDieta().filter((m) => itensDaDieta(d, m.id).length).length;
+    return `<button type="button" class="dieta-cartao press${d.active ? ' is-ativa' : ''}" data-acao="abrir-dieta" data-id="${d.id}">
+      <span class="dc-topo"><span class="dc-nome">${esc(d.name)}</span>${d.active ? `<span class="chip chip-icone c-ok">${ic(P.check, 12, 3)}Em uso</span>` : ''}</span>
+      <span class="dc-kcal num"><b>${fmt.int(t.kcal)}</b> <small>de ${fmt.int(meta)} kcal</small></span>
+      <span class="ltv-macros num">${macrosIcHTML(t, { int: true })}<span class="dc-n">${n} ${n === 1 ? 'refeição' : 'refeições'}</span></span>
+    </button>`;
+  }).join('');
+  el.innerHTML = `
+    <div class="barra-topo">
+      <button type="button" class="btn-circ press" data-acao="voltar" aria-label="Voltar">${ic(P.voltar, 20, 2.2)}</button>
+      <button type="button" class="btn-escuro press" data-acao="dieta-nova">${ic(P.mais, 18, 2.4)}Nova dieta</button>
+    </div>
+    <header class="cabecalho cabecalho-pilha">
+      <p class="sobretitulo num">${lista.length ? `${lista.length} ${lista.length === 1 ? 'dieta' : 'dietas'}${dietaAtiva() ? ' · 1 em uso' : ' · nenhuma em uso'}` : 'Refeições padrão'}</p>
+      <h1 class="titulo">Dietas</h1></header>
+    ${avisoSoLocal()}
+    ${lista.length ? `<div class="dietas-lista">${cartoes}</div>` : `<div class="cartao vazio-dieta">
+      <span class="icone-44 icone-violeta">${ic(P.prato, 24, 1.8)}</span>
+      <h2 class="h2-16">Monte sua dieta</h2>
+      <p class="texto-14">Escolha os alimentos e as quantidades de cada refeição. Com a dieta em uso, cada refeição do dia já abre com o que está previsto: você só confirma se comeu aquilo ou ajusta o que mudou.</p>
+      <button type="button" class="btn-principal press" data-acao="dieta-nova">${ic(P.mais, 18, 2.4)}Criar dieta</button></div>`}
+    <p class="nota-rodape">Só uma dieta fica em uso por vez. Ter outras (dia de treino, dia de descanso) ajuda a trocar rápido.</p>`;
+}
+
+function renderDieta() {
+  const el = $('#dieta');
+  const d = estado.dieta && dietaPorId(estado.dieta.id);
+  if (!cache.settings || !d) {
+    el.innerHTML = `<div class="barra-topo"><button type="button" class="btn-circ press" data-acao="voltar" aria-label="Voltar">${ic(P.voltar, 20, 2.2)}</button></div>
+      ${cache.settings ? '<div class="cartao"><p class="texto-14">Essa dieta não existe mais.</p></div>' : ''}`;
+    return;
+  }
+  const t = totaisDieta(d);
+  const meta = metaKcalEm(R.hojeSP());
+  const metas = metasMacro();
+  const dif = t.kcal - meta;
+  const vazia = t.kcal === 0;
+  const ultimoDia = vazia ? ultimoDiaComRegistro() : null;
+  const novo = estado.dietaNovoItem;
+  estado.dietaNovoItem = null;
+
+  const blocoMacro = (k, nomeM, rot) => {
+    const g = metas[k] ? num(metas[k].target_g) : null;
+    const key = { protein: 'p', carb: 'c', fat: 'g' }[k];
+    return `<div class="mb mb-${rot}"><span class="mb-rot">${icMacro(rot, 15)}${nomeM}</span><span class="mb-v">${fmt.int(t[key])} g</span>${g ? `<span class="mb-meta">meta ${fmt.int(g)}</span>` : ''}</div>`;
+  };
+
+  const secoes = refeicoesDaDieta().map((m) => {
+    const itens = itensDietaValores(d, m.id);
+    const tm = R.somarItens(itens);
+    const linhas = itens.map((e) => {
+      const v = R.macrosDoItem(e.grams, e);
+      const q = quantidadeItem(e);
+      return `<li class="nr-item dr-item${novo === e.id ? ' entrou' : ''}">
+        <button type="button" class="dr-corpo press" data-acao="dieta-item" data-meal="${m.id}" data-id="${e.id}"
+          aria-label="${esc(e.food_name)}: ${q.texto}, ${fmt.int(v.kcal)} kcal. Toque para mudar a quantidade.">
+          <span class="nr-texto"><span class="nr-nome">${esc(e.food_name)}</span><span class="nr-sub num"><span class="dr-qtd">${q.html}</span>${macrosIcHTML(v, { int: true })}</span></span>
+          <span class="nr-kcal num">${fmt.int(v.kcal)}<small> kcal</small></span></button>
+        <button type="button" class="nr-tirar press hit" data-acao="dieta-item-tirar" data-meal="${m.id}" data-id="${e.id}" aria-label="Tirar ${esc(e.food_name)} da dieta">${ic(P.menos, 14, 2.6)}</button></li>`;
+    }).join('');
+    const ultimo = !itens.length ? ultimoDiaComRefeicao(m.id) : null;
+    const copiar = ultimo ? `<button type="button" class="dr-copiar press" data-acao="dieta-copiar" data-meal="${m.id}" data-data="${ultimo}">${ic(P.copiar, 16, 2)}Copiar o que comi em ${ultimo === R.hojeSP() ? 'hoje' : diaMes(ultimo)}</button>` : '';
+    return `<section class="dieta-ref${m.active ? '' : ' is-desligada'}" aria-labelledby="dr-${m.id}">
+      <div class="dr-topo"><span class="dr-hora num">${m.default_time || '—'}</span>
+        <h2 id="dr-${m.id}">${esc(m.name)}</h2>${m.active ? '' : '<span class="chip c-neutro">desligada</span>'}
+        ${itens.length ? `<span class="dr-kcal num">${fmt.int(tm.kcal)}<small> kcal</small></span>` : ''}</div>
+      ${itens.length ? `<ol class="nesta-lista dr-lista">${linhas}</ol>` : ''}
+      <div class="dr-acoes">
+        <button type="button" class="dr-add press" data-acao="dieta-add" data-meal="${m.id}">${ic(P.mais, 16, 2.4)}${itens.length ? 'Alimento' : 'Adicionar alimentos'}</button>
+        ${copiar}</div>
+    </section>`;
+  }).join('');
+
+  const desde = d.started_on ? (d.started_on === R.hojeSP() ? 'desde hoje' : `desde ${diaMes(d.started_on)}`) : '';
+  el.innerHTML = `
+    <div class="barra-topo">
+      <button type="button" class="btn-circ press" data-acao="voltar" aria-label="Voltar">${ic(P.voltar, 20, 2.2)}</button>
+      <button type="button" class="btn-circ press" data-acao="dieta-menu" aria-label="Renomear, duplicar ou apagar">${PONTOS}</button>
+    </div>
+    <header class="cabecalho cabecalho-pilha">
+      <p class="sobretitulo num">${d.active ? `Em uso ${desde}` : 'Dieta'}</p>
+      <h1 class="titulo">${esc(d.name)}</h1></header>
+    ${avisoSoLocal()}
+    <section class="cartao" aria-label="Total da dieta">
+      <div class="tr-topo"><p class="tr-kcal num"><span class="n">${fmt.int(t.kcal)}</span><span class="u">kcal</span></p>
+        <span class="tr-share num">${vazia ? `meta ${fmt.int(meta)} kcal` : `${Math.abs(dif) < 1 ? 'na meta' : `${sinal(dif)} vs. meta`} de ${fmt.int(meta)}`}</span></div>
+      <div class="macro-blocos num">${blocoMacro('protein', 'Proteína', 'prot')}${blocoMacro('carb', 'Carbo', 'carb')}${blocoMacro('fat', 'Gordura', 'gord')}</div>
+      ${d.active
+        ? `<div class="dieta-em-uso"><span class="chip chip-26 chip-icone c-ok">${ic(P.check, 13, 2.8)}Em uso</span>
+            <span class="li-sub">As refeições vazias do dia abrem com o previsto.</span>
+            <button type="button" class="link link-13 hit" data-acao="dieta-parar">Parar</button></div>`
+        : `<button type="button" class="btn-principal press" data-acao="dieta-usar"${vazia ? ' disabled' : ''}>${ic(P.check, 20, 2.4)}Usar esta dieta</button>`}
+    </section>
+    ${ultimoDia ? `<button type="button" class="cartao-linha press" data-acao="dieta-copiar-dia" data-data="${ultimoDia}">
+      <span class="icone-40 icone-violeta">${ic(P.copiar, 20)}</span>
+      <span class="cl-texto"><span class="cl-titulo">Começar pelo que comi em ${ultimoDia === R.hojeSP() ? 'hoje' : diaMes(ultimoDia)}</span>
+        <span class="cl-sub">Copia todas as refeições desse dia; depois é só ajustar</span></span>${ic(P.avancar, 20, 2)}</button>` : ''}
+    <div class="dieta-refs">${secoes}</div>
+    <p class="nota-rodape">Os valores vêm de Meus alimentos: corrigir um alimento corrige a dieta. Ao usar a dieta, as refeições desligadas que têm alimentos aqui voltam a aparecer no Hoje.</p>`;
+}
+
+/** Nova dieta: pede o nome e abre a dieta. */
+function novaDieta() {
+  const n = cache.diets.length;
+  abrirEditor({
+    titulo: 'Nova dieta',
+    campos: [{ k: 'name', rotulo: 'Nome', tipo: 'text', valor: n ? `Dieta ${n + 1}` : 'Minha dieta', dica: 'ex.: Dia de treino' }],
+    salvar: (v) => {
+      if (!v.name) return 'Dê um nome à dieta.';
+      const d = salvarDieta({ id: novoId(), name: v.name.slice(0, 40), active: false, started_on: null, meals: [], sort: n }, {});
+      aposVoltar = () => { if (estado.tela === 'dietas') irPara('dieta', { id: d.id }); };
+      return null;
+    },
+  });
+}
+
+function menuDieta(d) {
+  abrirEditor({
+    titulo: d.name,
+    campos: [{ k: 'name', rotulo: 'Nome', tipo: 'text', valor: d.name }],
+    html: `<button type="button" class="btn-claro press" data-acao="dieta-duplicar">${ic(P.copiar, 18, 2)}&nbsp;Duplicar dieta</button>`,
+    salvar: (v) => {
+      if (!v.name) return 'Dê um nome à dieta.';
+      salvarDieta(d, { name: v.name.slice(0, 40) });
+      return null;
+    },
+    apagar: {
+      rotulo: 'Apagar dieta', perigo: true,
+      fn: () => {
+        const antes = { ...d };
+        apagarLinha('diets', d.id);
+        processarFila();
+        aposVoltar = () => { if (estado.tela === 'dieta') voltar(); };
+        aviso(`${d.name} apagada`, { acao: 'Desfazer', fn: () => { gravarLinha('diets', antes); processarFila(); renderTelaAtual(); } });
+        return true;
+      },
+    },
+  });
+}
+
+function usarDieta(d) {
+  cache.diets.forEach((x) => { if (x.active && x.id !== d.id) gravarLinha('diets', { ...x, active: false }); });
+  gravarLinha('diets', { ...d, active: true, started_on: R.hojeSP() });
+  // As refeições com alimentos na dieta passam a aparecer no Hoje.
+  const ligadas = [];
+  refeicoesDaDieta().forEach((m) => {
+    if (!m.active && itensDaDieta(d, m.id).length) { gravarLinha('meal_types', { ...m, active: true }); ligadas.push(m.name); }
+  });
+  processarFila();
+  vibrar(12);
+  renderTelaAtual();
+  aviso(`Usando ${d.name}. As refeições de hoje já abrem com o previsto.${ligadas.length ? ` ${ligadas.join(', ')} ${ligadas.length === 1 ? 'voltou' : 'voltaram'} ao Hoje.` : ''}`, { duracao: 6000 });
+}
+
+/** Copia para a dieta o que foi comido numa refeição (ou no dia todo) de uma data. */
+function copiarParaDieta(d, data, mealId = null) {
+  const refs = mealId ? [mealId] : [...new Set(entradasDo(data).map((e) => e.meal_type_id).filter((id) => id && derivados().refeicoes.has(id)))];
+  let n = 0;
+  const antes = d.meals;
+  refs.forEach((id) => {
+    const novos = itensDaRefeicao(data, id).filter((e) => e.food_id && derivados().alimentos.has(e.food_id)).map(paraItemDieta);
+    n += novos.length;
+    if (novos.length) mudarItensDieta(d.id, id, (itens) => [...itens, ...novos]);
+  });
+  if (!n) { aviso('Nada para copiar desse dia.'); return; }
+  vibrar(10);
+  renderTelaAtual();
+  aviso(`${n} ${n === 1 ? 'alimento copiado' : 'alimentos copiados'}`, {
+    acao: 'Desfazer', fn: () => { const x = dietaPorId(d.id); if (x) salvarDieta(x, { meals: antes }); renderTelaAtual(); },
+  });
+}
+
 /* =====================================================================
    5. NAVEGAÇÃO, EVENTOS GLOBAIS E SERVICE WORKER
    ===================================================================== */
 
-const PROFUNDIDADE = { login: 0, hoje: 0, evolucao: 1, semana: 1, ajustes: 1, refeicao: 2, alimentos: 2, metas: 2, checkin: 2, alimento: 3 };
+const PROFUNDIDADE = { login: 0, hoje: 0, evolucao: 1, semana: 1, ajustes: 1, refeicao: 2, alimentos: 2, metas: 2, checkin: 2, dietas: 2, dieta: 3, alimento: 4 };
 const ABAS = new Set(['hoje', 'evolucao', 'semana', 'ajustes']);
 const RENDER = {
   login: renderLogin, hoje: renderHoje, evolucao: renderEvolucao, semana: renderSemana, ajustes: renderAjustes,
   refeicao: renderRefeicao, alimentos: renderAlimentos, alimento: renderAlimento, metas: renderMetas, checkin: renderCheckin,
+  dietas: renderDietas, dieta: renderDieta,
 };
 const rolagens = {};     // posição de rolagem de cada tela
 let aposVoltar = null;   // ação para depois de um history.back()
@@ -4152,6 +4664,7 @@ function hashDe(s) {
   if (s.tela === 'refeicao') return `#refeicao/${s.mealId}/${s.data}`;
   if (s.tela === 'alimento') return `#alimento/${s.id || 'novo'}`;
   if (s.tela === 'checkin') return `#checkin/${s.semana}`;
+  if (s.tela === 'dieta') return `#dieta/${s.id}`;
   return '#' + s.tela;
 }
 
@@ -4161,6 +4674,7 @@ function estadoDoHash(hash) {
   if (tela === 'refeicao') return a && /^\d{4}-\d{2}-\d{2}$/.test(b || '') ? { tela, mealId: a, data: b } : null;
   if (tela === 'alimento') return { tela, id: a && a !== 'novo' ? a : null };
   if (tela === 'checkin') return { tela, semana: Number(a) || null };
+  if (tela === 'dieta') return a ? { tela, id: a } : null;
   return { tela };
 }
 
@@ -4169,9 +4683,10 @@ function estadoDoHash(hash) {
  * novo = navegação nova (rascunhos recomeçam); no voltar/avançar o rascunho é mantido.
  */
 function aplicarParams(s, novo = false) {
-  if (s.tela === 'refeicao') { estado.refeicao = { mealId: s.mealId, data: s.data }; estado.editandoItens = false; }
+  if (s.tela === 'refeicao') { estado.refeicao = { mealId: s.mealId, data: s.data }; estado.editandoItens = false; estado.ajustandoPlano = false; }
   if (s.tela === 'alimento' && (novo || !estado.alimento || estado.alimento.id !== (s.id || null))) estado.alimento = rascunhoAlimento(s.id, s.nome || '', s.voltarAdd || null, s.prefill || null);
   if (s.tela === 'metas' && (novo || !estado.metas)) estado.metas = rascunhoMetas();
+  if (s.tela === 'dieta') estado.dieta = { id: s.id };
   if (s.tela === 'checkin' && (novo || !estado.checkin || estado.checkin.w !== (s.semana || semanaAtual()))) estado.checkin = rascunhoCheckin(s.semana || semanaAtual());
 }
 
@@ -4554,11 +5069,30 @@ const ACOES = {
     });
   },
   'add-confirmar': () => confirmarAdd(),
-  'editar-apagar': () => { const id = estado.add && estado.add.editId; fecharSheet(); if (id) apagarItem(id); },
+  'editar-apagar': () => {
+    const a = estado.add;
+    const id = a && a.editId;
+    fecharSheet();
+    if (id && a.dietaId) tirarDaDieta(a.dietaId, a.mealId, id);
+    else if (id) apagarItem(id);
+  },
+  'dieta-tirar': (el) => {
+    const a = estado.add;
+    tirarDaDieta(a.dietaId, a.mealId, el.dataset.id);
+    renderAddLista();
+  },
+  'add-da-dieta': (el) => {
+    const f = derivados().alimentos.get(el.dataset.id);
+    if (!f) return;
+    // Já com as gramas da dieta: escolherNoAdd só sugere gramas quando o alimento muda.
+    const g = Number(el.dataset.g);
+    Object.assign(estado.add, { foodId: f.id, gramas: paraCampo(g), modo: modoInicial(f, g), definindoUn: false });
+    escolherNoAdd(f);
+  },
   'add-novo': () => {
     const a = estado.add;
     const nome = a.busca.trim();
-    trocarSheetPorTela('alimento', { id: null, nome, voltarAdd: { mealId: a.mealId, data: a.data } });
+    trocarSheetPorTela('alimento', { id: null, nome, voltarAdd: { mealId: a.mealId, data: a.data, dietaId: a.dietaId } });
   },
   'ver-alimentos': () => trocarSheetPorTela('alimentos', {}),
   'add-taco': (el) => {
@@ -4579,7 +5113,64 @@ const ACOES = {
   'al-codigo': () => codigoDeBarras('form'),
   'leitor-fechar': () => fecharLeitor(null),
 
-  'refeicao-editar': () => { estado.editandoItens = !estado.editandoItens; renderRefeicao(); },
+  'abrir-dieta': (el) => {
+    if (sheetAtual) { trocarSheetPorTela('dieta', { id: el.dataset.id }); return; }
+    irPara('dieta', { id: el.dataset.id });
+  },
+  'dieta-nova': () => novaDieta(),
+  'dieta-menu': () => { const d = dietaPorId(estado.dieta.id); if (d) menuDieta(d); },
+  'dieta-duplicar': () => {
+    const d = dietaPorId(estado.dieta.id);
+    if (!d) return;
+    const meals = (d.meals || []).map((m) => ({ ...m, items: (m.items || []).map((it) => ({ ...it, id: novoId() })) }));
+    const copia = salvarDieta({ id: novoId(), name: `${d.name} (cópia)`.slice(0, 40), active: false, started_on: null, meals, sort: cache.diets.length }, {});
+    aposVoltar = () => { if (estado.tela === 'dieta') { history.replaceState({ tela: 'dieta', id: copia.id }, '', hashDe({ tela: 'dieta', id: copia.id })); estado.dieta = { id: copia.id }; renderDieta(); } };
+    fecharSheet();
+    aviso('Dieta duplicada. Esta é a cópia.');
+  },
+  'dieta-usar': () => { const d = dietaPorId(estado.dieta.id); if (d) usarDieta(d); },
+  'dieta-parar': () => {
+    const d = dietaPorId(estado.dieta.id);
+    if (!d) return;
+    salvarDieta(d, { active: false });
+    vibrar(8);
+    renderTelaAtual();
+    aviso(`${d.name} fora de uso`, { acao: 'Desfazer', fn: () => { const x = dietaPorId(d.id); if (x) salvarDieta(x, { active: true }); renderTelaAtual(); } });
+  },
+  'dieta-add': (el) => abrirAdd({ dietaId: estado.dieta.id, mealId: el.dataset.meal }),
+  'dieta-item': (el) => {
+    const d = dietaPorId(estado.dieta.id);
+    const it = d && itensDaDieta(d, el.dataset.meal).find((x) => x.id === el.dataset.id);
+    if (it) abrirAddDieta({ dietaId: d.id, mealId: el.dataset.meal, foodId: it.food_id, editId: it.id, gramas: num(it.grams) || 0 });
+  },
+  'dieta-item-tirar': (el) => tirarDaDieta(estado.dieta.id, el.dataset.meal, el.dataset.id),
+  'dieta-copiar': (el) => { const d = dietaPorId(estado.dieta.id); if (d) copiarParaDieta(d, el.dataset.data, el.dataset.meal); },
+  'dieta-copiar-dia': (el) => { const d = dietaPorId(estado.dieta.id); if (d) copiarParaDieta(d, el.dataset.data); },
+
+  'refeicao-editar': () => { estado.editandoItens = !estado.editandoItens; estado.ajustandoPlano = false; renderRefeicao(); },
+  'item-editar': (el) => { if (Date.now() - ultimoArraste < 350) return; abrirEditarItem(el.dataset.id); },
+  'plano-confirmar': (el) => {
+    const { meal, data } = el.dataset;
+    const novas = confirmarPlano(data, meal);
+    if (!novas.length) return;
+    vibrar(12);
+    estado.confirmou = meal;
+    const t = R.somarItens(novas);
+    // Confirmou de dentro da refeição: volta para o dia, onde a refeição aparece registrada.
+    if (estado.tela === 'refeicao') voltar(); else renderTelaAtual();
+    aviso(`${nomeRefeicao(meal)} · ${fmt.int(t.kcal)} kcal registradas`, {
+      acao: 'Desfazer', fn: () => { estado.desconfirmou = meal; desfazerConfirmacao(novas); },
+    });
+  },
+  'plano-ajustar': (el) => {
+    const { meal, data } = el.dataset;
+    const novas = confirmarPlano(data, meal);
+    if (!novas.length) return;
+    vibrar(10);
+    estado.editandoItens = true; estado.ajustandoPlano = true;
+    renderRefeicao();
+    aviso(`${nomeRefeicao(meal)} · como na dieta`, { acao: 'Desfazer', fn: () => { estado.editandoItens = false; estado.ajustandoPlano = false; desfazerConfirmacao(novas); } });
+  },
   'item-apagar': (el) => apagarItem(el.dataset.id),
 
   'alimentos-ordem': (el) => {

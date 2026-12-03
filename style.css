@@ -1357,6 +1357,73 @@ body.com-sheet #palco { transform: translateY(12px) scale(0.92); border-radius: 
 .rs-botoes .claro { background: var(--chip); color: var(--texto); }
 .rs-botoes .escuro { background: var(--texto); color: var(--branco); }
 
+/* 6n. Dietas */
+/* Hoje: refeição prevista pela dieta (entre a vazia tracejada e a registrada) */
+.ltv-cartao.is-prevista { background: var(--cartao-vidro-2); box-shadow: none; border: 1.5px dashed var(--violeta-ponto); }
+.is-prevista .ltv-ponto { background: var(--violeta-fundo); box-shadow: inset 0 0 0 2px var(--violeta-ponto), 0 0 0 3px var(--fundo); }
+.is-prevista .ltv-kcal { color: var(--texto-2); }
+.ltv-prevista { font-size: 12px; font-weight: 700; color: var(--violeta-texto); letter-spacing: 0.01em; }
+.ltv-ok span { background: var(--violeta-fundo); color: var(--violeta-forte); }
+.ltv-cartao.entrou { animation: entrou 260ms var(--ease-out) backwards; }
+
+.dieta-pilula {
+  display: flex; align-items: center; gap: 10px; width: 100%; padding: 10px 12px 10px 10px; margin-top: -2px;
+  border-radius: var(--r-18); background: var(--cartao-vidro-3); text-align: left;
+}
+.dp-titulo { font-size: 14px; font-weight: 750; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.dieta-pilula .cl-sub { font-size: 12px; }
+.dp-kcal { flex: none; font-size: 15px; font-weight: 800; letter-spacing: -0.01em; }
+.dp-kcal small { font-size: 11px; font-weight: 650; color: var(--texto-2); letter-spacing: 0; }
+
+/* Refeição prevista: os itens ficam como planejados e a pergunta embaixo */
+.item-linha.is-prevista { touch-action: auto; }
+.item-linha.is-prevista .il-nome, .item-linha.is-prevista .il-kcal { color: var(--texto-4); }
+.conferir { gap: 12px; box-shadow: var(--sombra-cartao); }
+.conferir-topo { display: flex; flex-direction: column; gap: 4px; }
+.conferir .btn-claro { height: 52px; border-radius: 26px; font-size: 15px; }
+
+/* Lista de dietas */
+.dietas-lista { display: flex; flex-direction: column; gap: 10px; }
+.dieta-cartao {
+  display: flex; flex-direction: column; gap: 6px; width: 100%; padding: 14px 16px; text-align: left;
+  border-radius: var(--r-22); background: var(--cartao); box-shadow: var(--sombra-leve);
+}
+.dieta-cartao.is-ativa { box-shadow: var(--anel-item), var(--sombra-leve); }
+.dc-topo { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.dc-nome { flex: 1; min-width: 0; font-size: 16px; font-weight: 750; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.dc-kcal { font-size: 13px; font-weight: 650; color: var(--texto-2); }
+.dc-kcal b { font-size: 22px; font-weight: 800; letter-spacing: -0.02em; color: var(--texto); }
+.dc-n { margin-left: auto; color: var(--texto-2); font-weight: 650; }
+.vazio-dieta { align-items: flex-start; gap: 10px; }
+.vazio-dieta .icone-44 { width: 44px; height: 44px; flex: none; border-radius: var(--r-16); display: flex; align-items: center; justify-content: center; }
+.vazio-dieta .btn-principal { margin-top: 6px; }
+
+/* Uma dieta: total, em uso e as refeições */
+.mb-meta { font-size: 11px; font-weight: 650; opacity: 0.8; }
+.dieta-em-uso { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.dieta-em-uso .li-sub { flex: 1; min-width: 140px; }
+.dieta-refs { display: flex; flex-direction: column; gap: 10px; }
+.dieta-ref { background: var(--cartao); border-radius: var(--r-22); box-shadow: var(--sombra-leve); padding: 12px 6px 8px 16px; display: flex; flex-direction: column; gap: 2px; }
+.dieta-ref.is-desligada .dr-topo h2 { color: var(--texto-2); }
+.dr-topo { display: flex; align-items: baseline; gap: 8px; padding-right: 10px; min-width: 0; }
+.dr-hora { flex: none; font-size: 13px; font-weight: 700; color: var(--texto-2); }
+.dr-topo h2 { min-width: 0; font-size: 15px; font-weight: 750; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.dr-topo .chip { align-self: center; }
+.dr-kcal { margin-left: auto; flex: none; font-size: 16px; font-weight: 800; letter-spacing: -0.01em; }
+.dr-kcal small { font-size: 11px; font-weight: 650; color: var(--texto-2); letter-spacing: 0; }
+.dr-lista { margin-top: 2px; }
+.dr-item { padding: 0; gap: 4px; }
+.dr-corpo { flex: 1; min-width: 0; display: flex; align-items: center; gap: 10px; min-height: 52px; padding: 6px 0; text-align: left; }
+.dr-qtd { display: inline-flex; align-items: baseline; gap: 4px; }
+.dr-qtd b { font-weight: 800; color: var(--texto); }
+.dr-qtd span { font-weight: 600; }
+.dr-acoes { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; padding: 6px 10px 2px 0; }
+.dr-add {
+  height: 36px; padding: 0 14px 0 10px; border-radius: 18px; display: inline-flex; align-items: center; gap: 4px;
+  background: var(--violeta-fundo); color: var(--violeta-forte); font-size: 13px; font-weight: 750;
+}
+.dr-copiar { height: 36px; display: inline-flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 700; color: var(--violeta-texto); }
+
 /* ---------- 7. Movimento e preferências do sistema ---------- */
 
 @media (hover: hover) and (pointer: fine) {
@@ -1387,7 +1454,7 @@ body.com-sheet #palco { transform: translateY(12px) scale(0.92); border-radius: 
 @media (prefers-reduced-motion: reduce) {
   .lt-voltar { transform: none; }
   .lt-cartao.is-segurando, .ltv-cartao.is-segurando, .item-linha.is-segurando { transform: none; }
-  .nr-item.entrou { animation-name: aparecer; }
+  .nr-item.entrou, .ltv-cartao.entrou { animation-name: aparecer; }
   .painel { transition: opacity 200ms ease, visibility 0s linear 200ms; transform: none; opacity: 0; }
   .painel.is-aberto { opacity: 1; transition: opacity 200ms ease, visibility 0s; }
   .ali-check { transition: none; }
