@@ -9,7 +9,6 @@ PWA pessoal de bulking (um usuário). JS puro, sem build. Modelo do FastRep (`~/
 - Eventos por delegação: `data-acao` (clique, mapa `ACOES`), `data-campo` (input, `CAMPOS`), `data-muda` (change, `MUDANCAS`). Campos digitáveis atualizam só os dependentes para não perder o foco.
 - `daily_logs` é enviado só com as colunas alteradas (`salvarDia`): a api/ grava as colunas `garmin_*` e nunca sobrescreve `burned_source='manual'`.
 - Cores e medidas só por variáveis em `:root` (`style.css`). Valores visuais vêm de `design/*.dc.html` (o bloco "Polimento" do `<helmet>` sobrescreve os anteriores).
-- Em todo prompt neste projeto, antes de qualquer outra coisa, carregar as 3 skills: `apple-design`, `animate` e `emil-design-eng` (pedido permanente do usuário).
 - Toda entrega: aumentar `VERSAO` em `sw.js`.
 - Git: ao terminar qualquer mudança, fazer commit e push automático (sem pedir confirmação) para `https://github.com/Rafael-Ayres-Castro/BodyEvo.git`, branch `main`. Autorização permanente do usuário.
 - Commits e PRs **sem** Claude como coautor: nunca adicionar `Co-Authored-By`, "Generated with Claude Code" ou qualquer atribuição ao Claude. O autor é só o usuário.
