@@ -51,7 +51,8 @@ const TABELAS = {
   meal_entries:       { conflito: 'id' },
   weekly_checkins:    { conflito: 'user_id,week_number' },
   push_subscriptions: { conflito: 'endpoint', soEnvio: true },
-  // opcional: tabela criada depois (supabase/003_dietas.sql). Sem ela, fica só no aparelho.
+  // opcional: tabela criada depois (supabase/003_dietas.sql). Sem ela (ou sem as colunas novas),
+  // fica só no aparelho. diets = planos (início, fim, objetivo, metas e refeições).
   diets:              { conflito: 'id', opcional: true },
   diet_days:          { conflito: 'user_id,date', opcional: true },   // troca de dieta: vale do dia em diante
 };
@@ -59,6 +60,11 @@ const TABELAS = {
 /** A tabela ainda não existe no Supabase (PostgREST: PGRST205; Postgres: 42P01). */
 function tabelaAusente(e) {
   return !!(e && (e.code === 'PGRST205' || e.code === '42P01'));
+}
+
+/** Coluna nova que o banco ainda não tem (PostgREST: PGRST204; Postgres: 42703). */
+function colunaAusente(e) {
+  return !!(e && (e.code === 'PGRST204' || e.code === '42703'));
 }
 
 /** Lê uma tabela inteira, em páginas de 1000 linhas. A RLS devolve só as do usuário. */
@@ -327,7 +333,7 @@ async function processarFila() {
         if (op.op === 'upsert') await salvarLinha(op.tabela, op.linha);
         else if (op.op === 'delete') await removerLinha(op.tabela, op.id);
       } catch (e) {
-        if (TABELAS[op.tabela] && TABELAS[op.tabela].opcional && tabelaAusente(e)) {
+        if (TABELAS[op.tabela] && TABELAS[op.tabela].opcional && (tabelaAusente(e) || colunaAusente(e))) {
           // A linha continua no aparelho; sobe quando a tabela existir (baixarDoServidor).
           soLocal[op.tabela] = true;
           store.gravar(CHAVES.soLocal, soLocal);
@@ -378,8 +384,10 @@ async function baixarDoServidor({ forcar = false } = {}) {
   Object.keys(TABELAS).filter((t) => TABELAS[t].opcional).forEach((t) => {
     if (dados[t] === null) { dados[t] = cache[t] || []; soLocal[t] = true; return; }
     if (!soLocal[t]) return;
-    const noServidor = new Set(dados[t].map((l) => l.id));
-    (cache[t] || []).forEach((l) => { if (!noServidor.has(l.id)) { dados[t].push(l); reenviar.push([t, l]); } });
+    // O servidor ainda não guardava tudo (tabela ou coluna faltando): vale o que está aqui.
+    const locais = new Map((cache[t] || []).map((l) => [l.id, l]));
+    dados[t] = dados[t].filter((l) => !locais.has(l.id)).concat([...locais.values()]);
+    locais.forEach((l) => reenviar.push([t, l]));
     delete soLocal[t];
   });
   store.gravar(CHAVES.soLocal, soLocal);
@@ -387,6 +395,7 @@ async function baixarDoServidor({ forcar = false } = {}) {
   gravarCache();
   reenviar.forEach(([t, l]) => enfileirarUpsert(t, { ...l, user_id: usuario.id }));
   if (reenviar.length) processarFila();
+  migrarPlanos();
   atualizarTelaComDados();
 }
 
@@ -699,6 +708,12 @@ function intervalo(a, b) {
   if (pa.m === pb.m) return `${pa.d} – ${pb.d} ${MESES_CURTOS[pb.m - 1]}`;
   return `${diaMes(a)} – ${diaMes(b)}`;
 }
+/** "9 dez", com o ano quando não é o atual: "22 fev 2027" */
+function dataCurta(iso) {
+  if (!iso) return '—';
+  const p = partesData(iso);
+  return p.a === partesData(R.hojeSP()).a ? diaMes(iso) : `${diaMes(iso)} ${p.a}`;
+}
 /** Data no formato do Brasil: 28/10/2026 */
 function dataBR(iso) { const p = partesData(iso); return `${String(p.d).padStart(2, '0')}/${String(p.m).padStart(2, '0')}/${p.a}`; }
 /** Hora de um timestamp em São Paulo. */
@@ -816,20 +831,32 @@ function medidasDoCheckin(c) {
   return m;
 }
 
+/* Objetivo de um plano (goals, jsonb, com os nomes das colunas de settings). O que o plano
+   não define vem de settings, que guarda os valores do começo do acompanhamento. */
+const CAMPOS_OBJETIVO = {
+  pesoInicial: 'start_weight_kg', pesoAlvo: 'target_weight_kg',
+  ganhoMin: 'gain_min_kg', ganhoIdeal: 'gain_ideal_kg', ganhoMax: 'gain_max_kg',
+  ajusteKcal: 'kcal_adjust', limiteDobra: 'skinfold_limit_mm',
+  saldoMin: 'surplus_band_min', saldoMax: 'surplus_band_max',
+};
+
+function objetivosDe(d) {
+  const s = cache.settings || {};
+  const g = (d && d.goals) || {};
+  const o = {};
+  Object.entries(CAMPOS_OBJETIVO).forEach(([k, col]) => { o[k] = num(g[col] !== undefined && g[col] !== null ? g[col] : s[col]); });
+  return o;
+}
+
+/**
+ * Configuração das regras. O objetivo (alvo, ritmo, dobra, ajuste, saldo) é o do plano de hoje.
+ * O início e o peso inicial continuam os do acompanhamento: as semanas e o check-in
+ * (weekly_checkins.week_number) contam a partir dele.
+ */
 function cfg() {
   const s = cache.settings;
-  return {
-    inicio: s.start_date,
-    pesoInicial: num(s.start_weight_kg),
-    pesoAlvo: num(s.target_weight_kg),
-    ganhoMin: num(s.gain_min_kg),
-    ganhoIdeal: num(s.gain_ideal_kg),
-    ganhoMax: num(s.gain_max_kg),
-    ajusteKcal: num(s.kcal_adjust),
-    limiteDobra: num(s.skinfold_limit_mm),
-    saldoMin: num(s.surplus_band_min),
-    saldoMax: num(s.surplus_band_max),
-  };
+  const o = objetivosDe(dietaAtiva());
+  return { ...o, inicio: s.start_date, pesoInicial: num(s.start_weight_kg) };
 }
 
 const logDo = (data) => derivados().logs.get(data) || null;
@@ -942,45 +969,122 @@ function nomeRefeicao(mealId) {
   return m ? m.name : 'Refeição';
 }
 
-/* ---------- Dietas ----------
-   Uma dieta é um plano: por refeição, quais alimentos e quantos gramas (meals, jsonb).
-   A dieta de cada dia (diet_days) traz também a meta de calorias, as metas de macros e as
-   refeições do dia. A refeição ainda vazia aparece "prevista" e abre com esses alimentos para confirmar. Só a confirmação grava em
-   meal_entries, com os valores por 100 g do alimento naquele momento. */
+/* ---------- Planos (dietas) ----------
+   Um plano é um projeto com começo e fim (started_on → ends_on): objetivo (goals), meta de
+   calorias, metas de macros e, por refeição, quais alimentos e quantos gramas (meals, jsonb).
+   Só um plano vale por dia: os períodos não se sobrepõem. Sem datas, é rascunho.
+   A refeição ainda vazia aparece "prevista" e abre com esses alimentos para confirmar. Só a
+   confirmação grava em meal_entries, com os valores por 100 g do alimento naquele momento.
+   Quando o plano acaba, o resultado (R.resumoPlano) fecha o período. */
 
 const porHorario = (a, b) => String(a.default_time || '99').localeCompare(String(b.default_time || '99')) || (a.sort - b.sort);
+const DURACAO_PADRAO = 84;   // 12 semanas
 
-/**
- * Dieta de um dia: a última troca (diet_days) até aquele dia. Trocar vale do dia em diante,
- * até a próxima troca; os dias anteriores ficam com a dieta que tinham. diet_id null = sem dieta.
- */
+/** Plano de um dia: o que tem o dia no período (havendo dois, o que começou por último). */
 function dietaDoDia(iso) {
-  let ult = null;
-  (cache.diet_days || []).forEach((x) => { if (x.date <= iso && (!ult || x.date > ult.date)) ult = x; });
-  if (ult) return ult.diet_id ? dietaPorId(ult.diet_id) : null;
-  // Dietas da versão anterior (active + started_on), antes de existir diet_days.
-  return cache.diets.find((d) => d.active && (!d.started_on || d.started_on <= iso)) || null;
+  let melhor = null;
+  cache.diets.forEach((d) => {
+    if (!d.started_on || !d.ends_on || d.started_on > iso || d.ends_on < iso) return;
+    if (!melhor || d.started_on > melhor.started_on) melhor = d;
+  });
+  return melhor;
 }
 function dietaAtiva() { return dietaDoDia(R.hojeSP()); }
 
-/** Troca a dieta a partir de um dia. Devolve a função que desfaz. */
-function selecionarDieta(data, dietaId) {
-  // Dieta da versão anterior (active/started_on): vira a primeira troca, para os dias dela não mudarem.
-  cache.diets.filter((x) => x.active).forEach((x) => {
-    if (x.started_on && x.started_on < data && !cache.diet_days.some((y) => y.date === x.started_on)) {
-      gravarLinha('diet_days', { id: novoId(), date: x.started_on, diet_id: x.id });
-    }
-    gravarLinha('diets', { ...x, active: false });
+/** rascunho (sem datas) · agendado · ativo · encerrado (passou do fim, ou terminou hoje e já fechou). */
+function statusPlano(d, hoje = R.hojeSP()) {
+  if (!d.started_on || !d.ends_on) return 'rascunho';
+  if (d.ends_on < hoje || (d.closed_at && d.ends_on <= hoje)) return 'encerrado';
+  if (d.started_on > hoje) return 'agendado';
+  return 'ativo';
+}
+
+/** Plano em andamento hoje. */
+function planoAtual() {
+  const d = dietaAtiva();
+  return d && statusPlano(d) === 'ativo' ? d : null;
+}
+
+/** Dia n de total do plano. */
+function diaDoPlano(d, iso) {
+  return { n: R.diasEntre(d.started_on, iso) + 1, total: R.diasEntre(d.started_on, d.ends_on) + 1 };
+}
+
+/** Planos que acabaram e ainda não tiveram o resultado aberto. */
+function planosParaFechar() {
+  const h = R.hojeSP();
+  return cache.diets.filter((d) => d.ends_on && d.started_on && d.ends_on < h && !d.closed_at);
+}
+
+/** "Em andamento · até 22 fev" */
+function subPlano(d) {
+  const st = statusPlano(d);
+  if (st === 'rascunho') return 'Rascunho · sem datas';
+  if (st === 'agendado') return `Começa ${dataCurta(d.started_on)} · até ${dataCurta(d.ends_on)}`;
+  if (st === 'encerrado') return `Encerrado · ${dataCurta(d.started_on)} – ${dataCurta(d.ends_on)}`;
+  return `Em andamento · até ${dataCurta(d.ends_on)}`;
+}
+
+/**
+ * Põe o plano no período [ini, fim]. Quem cruzar o período cede: o que começou antes termina
+ * na véspera; o que começaria dentro dele volta a rascunho. Devolve quem cedeu e o desfazer.
+ */
+function definirPeriodo(d, ini, fim) {
+  const antes = [];
+  cache.diets.forEach((x) => {
+    if (x.id === d.id || !x.started_on || !x.ends_on || x.ends_on < ini || x.started_on > fim) return;
+    antes.push({ ...x });
+    if (x.started_on < ini) gravarLinha('diets', { ...x, ends_on: R.somarDias(ini, -1), closed_at: null });
+    else gravarLinha('diets', { ...x, started_on: null, ends_on: null, closed_at: null });
   });
-  const ex = cache.diet_days.find((x) => x.date === data);
-  const antes = ex ? { ...ex } : null;
-  gravarLinha('diet_days', { id: ex ? ex.id : novoId(), date: data, diet_id: dietaId || null });
+  const atual = dietaPorId(d.id) || d;
+  const cederam = antes.map((x) => x.name);
+  antes.push({ ...atual });
+  gravarLinha('diets', { ...atual, started_on: ini, ends_on: fim, closed_at: null, active: false });
   processarFila();
-  return () => {
-    if (antes) gravarLinha('diet_days', antes);
-    else { const x = cache.diet_days.find((y) => y.date === data); if (x) apagarLinha('diet_days', x.id); }
-    processarFila();
-  };
+  return { cederam, desfazer: () => { antes.forEach((x) => gravarLinha('diets', x)); processarFila(); } };
+}
+
+/** Valida e grava o período, com aviso e desfazer. Devolve o erro (texto) ou null. */
+function salvarPeriodo(d, ini, fim) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(ini || '') || !/^\d{4}-\d{2}-\d{2}$/.test(fim || '')) return 'Escolha as datas.';
+  if (fim < ini) return 'O fim precisa vir depois do início.';
+  const { cederam, desfazer } = definirPeriodo(d, ini, fim);
+  vibrar(12);
+  const extra = cederam.length ? ` · ${cederam.join(', ')} ${cederam.length === 1 ? 'ajustado' : 'ajustados'}` : '';
+  aviso(`${d.name}: ${dataCurta(ini)} – ${dataCurta(fim)}${extra}`, { acao: 'Desfazer', fn: () => { desfazer(); renderTelaAtual(); } });
+  return null;
+}
+
+/**
+ * As dietas da versão anterior viram planos: as trocas de diet_days (ou active + started_on, da
+ * primeira versão) dão o início e o fim. Uma dieta que estava em uso ganha 12 semanas (ou vai
+ * até hoje). Depois disso diet_days não é mais usado e sai do aparelho.
+ */
+function migrarPlanos() {
+  if (!cache.settings) return;
+  const trocas = [...(cache.diet_days || [])].sort((a, b) => a.date.localeCompare(b.date));
+  const legado = cache.diets.some((d) => !d.ends_on && d.active);
+  if (!trocas.length && !legado) return;
+  const hoje = R.hojeSP();
+  const seg = {};
+  trocas.forEach((x, i) => {
+    if (!x.diet_id) return;
+    const fim = trocas[i + 1] ? R.somarDias(trocas[i + 1].date, -1) : null;
+    const g = seg[x.diet_id] || (seg[x.diet_id] = { ini: x.date, fim: x.date, aberto: false });
+    if (fim === null) g.aberto = true; else if (fim > g.fim) g.fim = fim;
+  });
+  cache.diets.forEach((d) => {
+    if (d.ends_on) return;
+    let g = seg[d.id];
+    if (!g && d.active && !trocas.length) g = { ini: d.started_on && d.started_on <= hoje ? d.started_on : hoje, aberto: true };
+    if (!g) { if (d.active) gravarLinha('diets', { ...d, active: false }); return; }
+    const padrao = R.somarDias(g.ini, DURACAO_PADRAO - 1);
+    const fim = g.aberto ? (padrao > hoje ? padrao : hoje) : g.fim;
+    gravarLinha('diets', { ...d, started_on: g.ini, ends_on: fim, active: false });
+  });
+  trocas.forEach((x) => apagarLinha('diet_days', x.id));
+  processarFila();
 }
 
 /** Refeições que fazem parte da dieta (com ou sem alimentos). */
@@ -1026,6 +1130,11 @@ function salvarDieta(d, campos) {
   const linha = gravarLinha('diets', { ...d, ...campos });
   processarFila();
   return linha;
+}
+
+/** Muda campos do objetivo do plano (goals). */
+function salvarObjetivo(d, campos) {
+  return salvarDieta(d, { goals: { ...(d.goals || {}), ...campos } });
 }
 
 /** Troca os itens de uma refeição da dieta; refeições que ficam vazias saem do plano. */
@@ -1424,7 +1533,7 @@ function renderHoje() {
 
   const dica = textoParaFechar(tot, metas);
   const dietaHoje = dietaDoDia(data);
-  const titulo = w >= 1 ? (dietaHoje ? `Semana ${w}` : `Semana ${w} do bulking`) : `Começa em ${diaMes(c.inicio)}`;
+  const titulo = w >= 1 ? `Semana ${w}` : `Começa em ${diaMes(c.inicio)}`;
 
   // A linha do tempo é refeita a cada render: guarda a rolagem para não pular.
   const rolagemAntes = $('.lt-rolagem', el) ? $('.lt-rolagem', el).scrollLeft : null;
@@ -1442,7 +1551,8 @@ function renderHoje() {
       <div class="linha-sobretitulo"><p class="sobretitulo">${dataLonga(data)}</p>${syncHTML()}</div>
       <h1 class="titulo">${titulo}</h1>
     </header>
-    ${seletorDietaHTML(data, dietaHoje)}
+    ${planoHojeHTML(data, dietaHoje)}
+    ${ehHoje ? fecharPlanoHTML() : ''}
 
     <section class="cartao cartao-energia" id="energia" aria-labelledby="energia-h" aria-roledescription="carrossel de dias">
       <div class="energia-topo">
@@ -1476,7 +1586,7 @@ function renderHoje() {
       <button type="button" class="link hit" data-acao="ir" data-tela="alimentos">Meus alimentos</button></div>
     <div class="lt-slot"></div>
     ${refeicoesVerticalHTML(data)}
-    <button type="button" class="btn-fantasma press" data-acao="aba" data-aba="ajustes">${ic(P.mais, 18, 2)}Refeição extra ou editar refeições</button>
+    <button type="button" class="btn-fantasma press" data-acao="editar-refeicoes">${ic(P.mais, 18, 2)}${dietaHoje ? 'Refeição extra ou editar as refeições do plano' : 'Criar um plano com as suas refeições'}</button>
 
     <button type="button" class="cartao-linha press mt4" data-acao="abrir-peso">
       <span class="icone-40 icone-violeta">${ic(P.balanca, 20)}</span>
@@ -1499,25 +1609,45 @@ function renderHoje() {
 }
 
 /**
- * Botão de dieta no topo do Hoje. Tocar abre um menu com todas as dietas. Cada uma traz
- * calorias, macros, refeições e alimentos previstos; peso, medidas e estatísticas não mudam.
+ * Plano do dia no topo do Hoje: nome, início e fim, e quanto já passou. Tocar abre o menu com
+ * todos os planos (só um vale por vez) e o "Novo plano".
  */
-function seletorDietaHTML(data, atual) {
-  if (!cache.diets.length) {
-    return `<button type="button" class="seletor-vazio press" data-acao="dieta-nova">
-      <span class="icone-32 icone-violeta">${ic(P.prato, 18)}</span>
-      <span class="cl-texto"><span class="dp-titulo">Criar uma dieta</span><span class="cl-sub">Bulking, cutting… cada uma com metas e refeições</span></span>
-      ${ic(P.mais, 18, 2.4)}</button>`;
+function planoHojeHTML(data, d) {
+  const ehHoje = data === R.hojeSP();
+  if (!d) {
+    const tem = cache.diets.length > 0;
+    return `<button type="button" class="seletor-vazio press" data-acao="${tem ? 'seletor-abrir' : 'dieta-nova'}"${tem ? ' aria-haspopup="menu" aria-expanded="false"' : ''}>
+      <span class="icone-32 icone-violeta">${ic(P.bandeira, 18)}</span>
+      <span class="cl-texto"><span class="dp-titulo">${ehHoje ? 'Nenhum plano em andamento' : 'Sem plano neste dia'}</span>
+        <span class="cl-sub">${tem ? 'Toque para começar um plano ou criar outro' : 'Um plano tem início, fim, objetivo, metas e refeições'}</span></span>
+      ${ic(tem ? P.trocar : P.mais, 18, 2.4)}</button>`;
   }
-  const nome = atual ? esc(atual.name) : 'Sem dieta';
-  return `<button type="button" class="dieta-botao press hit" data-acao="seletor-abrir" aria-haspopup="menu" aria-expanded="false"
-      aria-label="Dieta ${data === R.hojeSP() ? 'de hoje' : 'deste dia'}: ${nome}. Tocar para trocar.">
-    <span class="db-icone">${ic(P.prato, 16, 2)}</span><span class="db-nome">${nome}</span><span class="db-seta">${ic(P.trocar, 14, 2.4)}</span></button>`;
+  const { n, total } = diaDoPlano(d, data);
+  const restam = R.diasEntre(data, d.ends_on);
+  const encerrado = ehHoje && statusPlano(d) === 'encerrado';
+  const meio = encerrado ? 'encerrado hoje' : (restam === 0 ? 'último dia' : `faltam ${restam} ${restam === 1 ? 'dia' : 'dias'}`);
+  const frac = Math.max(0, Math.min(1, n / total));
+  return `<button type="button" class="plano-cartao press" data-acao="seletor-abrir" aria-haspopup="menu" aria-expanded="false"
+      aria-label="Plano ${esc(d.name)}, de ${dataCurta(d.started_on)} a ${dataCurta(d.ends_on)}, dia ${n} de ${total}, ${meio}. Toque para ver os planos.">
+    <span class="pc-topo"><span class="db-icone">${ic(P.bandeira, 15, 2.2)}</span><span class="pc-nome">${esc(d.name)}</span>
+      <span class="pc-dia num">dia ${n} de ${total}</span><span class="db-seta">${ic(P.trocar, 14, 2.4)}</span></span>
+    <span class="pc-barra" aria-hidden="true"><span style="transform:scaleX(${frac.toFixed(4)})"></span></span>
+    <span class="pc-datas num" aria-hidden="true"><span>${dataCurta(d.started_on)}</span><span class="pc-meio">${meio}</span><span>${dataCurta(d.ends_on)}</span></span>
+  </button>`;
 }
 
-/* ---------- Menu de dietas ----------
-   Menu ancorado no botão, como os do iOS: nasce dele, some pelo mesmo caminho e fecha ao tocar
-   fora. A troca vale do dia mostrado em diante. */
+/** Plano que terminou e ainda não teve o resultado aberto: um cartão no Hoje até abrir. */
+function fecharPlanoHTML() {
+  return planosParaFechar().map((d) => `<button type="button" class="cartao-linha press plano-fim" data-acao="abrir-resultado" data-id="${d.id}">
+      <span class="icone-40 icone-violeta">${ic(P.bandeira, 20)}</span>
+      <span class="cl-texto"><span class="cl-titulo">${esc(d.name)} terminou</span>
+        <span class="cl-sub num">Veja o resultado de ${dataCurta(d.started_on)} a ${dataCurta(d.ends_on)}</span></span>
+      ${ic(P.avancar, 20, 2)}</button>`).join('');
+}
+
+/* ---------- Menu de planos ----------
+   Menu ancorado no cartão do plano, como os do iOS: nasce dele, some pelo mesmo caminho e fecha
+   ao tocar fora. Tocar num plano abre o plano (lá ele começa, muda de datas ou encerra). */
 
 let menuTimer = null;
 
@@ -1526,21 +1656,19 @@ function abrirSeletorDieta(botao) {
   const painel = $('#menu-dieta-painel');
   const data = estado.data;
   const atual = dietaDoDia(data);
-  const lista = [...cache.diets].sort((a, b) => (a.sort - b.sort) || a.name.localeCompare(b.name, 'pt-BR'));
-  const itens = lista.map((d) => {
-    const m = metasDe(d);
-    const g = (k) => (m[k] ? fmt.int(num(m[k].target_g)) : '–');
-    return `<button type="button" class="menu-item" role="menuitemradio" aria-checked="${!!atual && atual.id === d.id}" data-acao="dieta-escolher" data-id="${d.id}">
+  const ordem = { ativo: 0, agendado: 1, rascunho: 2, encerrado: 3 };
+  const lista = [...cache.diets].sort((a, b) => (ordem[statusPlano(a)] - ordem[statusPlano(b)])
+    || String(b.started_on || '').localeCompare(String(a.started_on || '')) || a.name.localeCompare(b.name, 'pt-BR'));
+  const itens = lista.map((d) => `<button type="button" class="menu-item" role="menuitemradio" aria-checked="${!!atual && atual.id === d.id}" data-acao="dieta-escolher" data-id="${d.id}">
       <span class="menu-check" aria-hidden="true">${ic(P.check, 18, 2.8)}</span>
       <span class="menu-texto"><span class="menu-nome">${esc(d.name)}</span>
-        <span class="menu-sub num">${fmt.int(metaDaDieta(d))} kcal · P ${g('protein')} · C ${g('carb')} · G ${g('fat')}</span></span></button>`;
-  }).join('');
+        <span class="menu-sub num">${subPlano(d)}</span></span></button>`).join('');
   painel.innerHTML = `
-    <p class="menu-titulo" role="presentation">Dieta a partir de ${data === R.hojeSP() ? 'hoje' : diaMes(data)}</p>
+    <p class="menu-titulo" role="presentation">Planos · só um vale por vez</p>
     <div class="menu-lista" role="none">${itens}</div>
     <div class="menu-acoes" role="none">
-      ${atual ? `<button type="button" class="menu-item" role="menuitem" data-acao="menu-editar-dieta" data-id="${atual.id}"><span class="menu-texto"><span class="menu-nome">Editar ${esc(atual.name)}</span></span>${ic(P.lista, 18, 2)}</button>` : ''}
-      <button type="button" class="menu-item" role="menuitem" data-acao="menu-nova-dieta"><span class="menu-texto"><span class="menu-nome">Nova dieta</span></span>${ic(P.mais, 18, 2.2)}</button>
+      ${atual ? `<button type="button" class="menu-item" role="menuitem" data-acao="menu-resultado" data-id="${atual.id}"><span class="menu-texto"><span class="menu-nome">Resultado de ${esc(atual.name)}</span></span>${ic(P.bandeira, 18, 2)}</button>` : ''}
+      <button type="button" class="menu-item" role="menuitem" data-acao="menu-nova-dieta"><span class="menu-texto"><span class="menu-nome">Novo plano</span></span>${ic(P.mais, 18, 2.2)}</button>
     </div>`;
 
   clearTimeout(menuTimer);
@@ -1573,7 +1701,7 @@ function fecharSeletorDieta({ focar = true } = {}) {
   const raiz = $('#menu-dieta');
   raiz.classList.remove('is-aberto');
   $('#palco').inert = !!sheetAtual;
-  const b = $('#hoje .dieta-botao');
+  const b = $('#hoje [data-acao="seletor-abrir"]');
   if (b) { b.setAttribute('aria-expanded', 'false'); if (focar) b.focus({ preventScroll: true }); }
   clearTimeout(menuTimer);
   menuTimer = setTimeout(() => { if (!seletorAberto()) raiz.hidden = true; }, 220);
@@ -3920,12 +4048,7 @@ function renderAjustes() {
   if (!cache.settings) { el.innerHTML = carregandoHTML(); return; }
   const s = cache.settings;
   const c = cfg();
-  const metas = metasMacro();
-  const metaAtual = metaKcalEm(R.hojeSP());
-  const metasOrd = [...cache.kcal_targets].sort((a, b) => a.effective_from.localeCompare(b.effective_from));
-  const anterior = metasOrd.length > 1 ? num(metasOrd[metasOrd.length - 2].kcal) : null;
-  const refeicoes = [...cache.meal_types].sort((a, b) => a.sort - b.sort);
-  const ativas = refeicoes.filter((m) => m.active).length;
+  const plano = planoAtual();
   const ultG = ultimaSincGarmin();
   let chipG = '<span class="chip chip-26 c-neutro">Não configurado</span>';
   if (API_URL && ultG && Date.now() - new Date(ultG).getTime() < 26 * 3600000) chipG = '<span class="chip chip-26 c-ok"><span class="ponto ok" aria-hidden="true"></span>Conectado</span>';
@@ -3935,34 +4058,9 @@ function renderAjustes() {
   const diaCk = DIAS_PLURAL[R.diaDaSemana(c.inicio)];
 
   el.innerHTML = `
-    <header class="cabecalho"><p class="sobretitulo">${esc(s.display_name || 'Você')} · bulking leve desde ${diaMes(c.inicio)}</p>
+    <header class="cabecalho"><p class="sobretitulo">${esc(s.display_name || 'Você')} · ${plano ? `plano ${esc(plano.name)} até ${dataCurta(plano.ends_on)}` : 'nenhum plano em andamento'}</p>
       <h1 class="titulo">Ajustes</h1></header>
-
-    <h2 class="titulo-grupo">Objetivo</h2>
-    <div class="grupo">
-      ${linhaAjuste({ acao: 'editar', dados: 'data-ed="inicio"', titulo: 'Data de início', valor: dataBR(c.inicio) })}
-      ${linhaAjuste({ acao: 'editar', dados: 'data-ed="pesos"', titulo: 'Peso inicial → alvo', valor: `${fmt.d1(c.pesoInicial)} → ${fmt.d1(c.pesoAlvo)} kg` })}
-      ${linhaAjuste({ acao: 'editar', dados: 'data-ed="ganho"', titulo: 'Ganho semanal', sub: `ideal ${fmt.d2(c.ganhoIdeal)} · média das 2 últimas semanas`, valor: `${fmt.d2(c.ganhoMin)}–${fmt.d2(c.ganhoMax)} kg` })}
-      ${linhaAjuste({ acao: 'editar', dados: 'data-ed="dobra"', titulo: 'Limite da dobra abdominal', sub: `acima disso, alerta e −${fmt.int(c.ajusteKcal)} kcal`, valor: `${fmt.d1(c.limiteDobra)} mm/sem` })}
-    </div>
-
-    <h2 class="titulo-grupo">Alimentação</h2>
-    <div class="grupo">
-      ${linhaAjuste({ acao: 'editar', dados: 'data-ed="kcal"', titulo: 'Meta de calorias', sub: dietaAtiva() ? `da dieta ${esc(dietaAtiva().name)} · ±${fmt.int(c.ajusteKcal)} fora do ritmo` : `±${fmt.int(c.ajusteKcal)} quando fora do ritmo${anterior ? ' · era ' + fmt.int(anterior) : ''}`, valor: `${fmt.int(metaAtual)} kcal` })}
-      ${linhaAjuste({ acao: 'ir', dados: 'data-tela="metas"', titulo: 'Metas de macros', sub: dietaAtiva() ? `da dieta ${esc(dietaAtiva().name)}` : 'metas e limites por dia', valor: metas.protein ? `P ${fmt.int(num(metas.protein.target_g))} · C ${fmt.int(num(metas.carb.target_g))} · G ${fmt.int(num(metas.fat.target_g))}` : '' })}
-      ${linhaAjuste({ acao: 'ir', dados: 'data-tela="alimentos"', titulo: 'Meus alimentos', valor: String(cache.foods.filter((f) => !f.archived).length) })}
-      ${linhaAjuste({ acao: 'ir', dados: 'data-tela="dietas"', titulo: 'Dietas', sub: 'metas, refeições e alimentos de cada uma', valor: dietaAtiva() ? esc(dietaAtiva().name) : (cache.diets.length ? 'nenhuma hoje' : '') })}
-    </div>
-
-    <h2 class="titulo-grupo">Minhas refeições</h2>
-    <div class="grupo">
-      ${refeicoes.map((m) => linhaChave({
-        id: 'ref-' + m.id, titulo: esc(m.name), hora: m.default_time || '—', ligado: m.active, muda: 'refeicao-ativa',
-        dados: `data-id="${m.id}"`, editar: `data-acao="editar" data-ed="refeicao" data-id="${m.id}" aria-label="Editar ${esc(m.name)}"`,
-      })).join('')}
-      <button type="button" class="linha-item" data-acao="editar" data-ed="refeicao">${ic(P.mais, 18, 2.2, ' class="chevron"')}<span class="li-titulo">Adicionar refeição</span></button>
-    </div>
-    <p class="nota-grupo num">${dietaAtiva() ? `Hoje as refeições vêm da dieta ${esc(dietaAtiva().name)}; estes interruptores valem para os dias sem dieta.` : `${ativas} refeições aparecem no Hoje, nesse horário.`} Uma refeição desligada volta a aparecer no dia em que tiver algum item.</p>
+    <p class="nota-grupo">Objetivo, metas, refeições e alimentos ficam no plano: toque no plano no topo do Hoje.</p>
 
     <h2 class="titulo-grupo">Calorias gastas</h2>
     <div class="grupo">
@@ -4029,74 +4127,81 @@ function valoresEditor() {
 }
 
 const EDITORES = {
-  inicio: () => ({
-    titulo: 'Data de início',
-    campos: [{ k: 'start_date', rotulo: 'Início do bulking', tipo: 'date', valor: cache.settings.start_date, dica: 'As semanas e o check-in contam a partir deste dia' }],
-    salvar: (v) => {
-      if (!/^\d{4}-\d{2}-\d{2}$/.test(v.start_date)) return 'Escolha uma data.';
-      salvarSettings({ start_date: v.start_date });
-      return null;
-    },
-  }),
-  pesos: () => ({
-    titulo: 'Peso inicial e alvo',
-    campos: [
-      { k: 'start_weight_kg', rotulo: 'Peso inicial', tipo: 'decimal', valor: paraCampo(num(cache.settings.start_weight_kg), 2), sufixo: 'kg' },
-      { k: 'target_weight_kg', rotulo: 'Peso alvo', tipo: 'decimal', valor: paraCampo(num(cache.settings.target_weight_kg), 2), sufixo: 'kg' },
-    ],
-    salvar: (v) => {
-      const a = num(v.start_weight_kg); const b = num(v.target_weight_kg);
-      if (!(a > 30 && b > 30)) return 'Confira os pesos.';
-      salvarSettings({ start_weight_kg: a, target_weight_kg: b });
-      return null;
-    },
-  }),
-  ganho: () => ({
-    titulo: 'Ganho semanal',
-    campos: [
-      { k: 'gain_min_kg', rotulo: 'Mínimo', tipo: 'decimal', valor: paraCampo(num(cache.settings.gain_min_kg), 2), sufixo: 'kg', dica: 'abaixo disso, some calorias' },
-      { k: 'gain_ideal_kg', rotulo: 'Ideal', tipo: 'decimal', valor: paraCampo(num(cache.settings.gain_ideal_kg), 2), sufixo: 'kg' },
-      { k: 'gain_max_kg', rotulo: 'Máximo', tipo: 'decimal', valor: paraCampo(num(cache.settings.gain_max_kg), 2), sufixo: 'kg', dica: 'acima disso, reduza calorias' },
-    ],
-    salvar: (v) => {
-      const a = num(v.gain_min_kg); const b = num(v.gain_ideal_kg); const c = num(v.gain_max_kg);
-      if (!(a !== null && b !== null && c !== null && a <= b && b <= c && b > 0)) return 'Use mínimo ≤ ideal ≤ máximo.';
-      salvarSettings({ gain_min_kg: a, gain_ideal_kg: b, gain_max_kg: c });
-      return null;
-    },
-  }),
-  dobra: () => ({
-    titulo: 'Limite da dobra',
-    campos: [{ k: 'skinfold_limit_mm', rotulo: 'Subida máxima por semana', tipo: 'decimal', valor: paraCampo(num(cache.settings.skinfold_limit_mm), 2), sufixo: 'mm' }],
-    salvar: (v) => {
-      const a = num(v.skinfold_limit_mm);
-      if (!(a > 0)) return 'Confira o limite.';
-      salvarSettings({ skinfold_limit_mm: a });
-      return null;
-    },
-  }),
-  kcal: () => ({
-    titulo: 'Meta de calorias',
-    campos: [
-      { k: 'kcal', rotulo: dietaAtiva() ? `Meta da dieta ${esc(dietaAtiva().name)}` : 'Meta a partir de hoje', tipo: 'int', valor: String(metaKcalEm(R.hojeSP())), sufixo: 'kcal' },
-      { k: 'kcal_adjust', rotulo: 'Ajuste quando fora do ritmo', tipo: 'int', valor: String(cache.settings.kcal_adjust), sufixo: 'kcal' },
-      { k: 'surplus_band_min', rotulo: 'Saldo diário ideal: de', tipo: 'int', valor: String(cache.settings.surplus_band_min), sufixo: 'kcal' },
-      { k: 'surplus_band_max', rotulo: 'até', tipo: 'int', valor: String(cache.settings.surplus_band_max), sufixo: 'kcal' },
-    ],
-    salvar: (v) => {
-      const k = num(v.kcal); const aj = num(v.kcal_adjust); const a = num(v.surplus_band_min); const b = num(v.surplus_band_max);
-      if (!(k > 800) || aj === null || a === null || b === null || a > b) return 'Confira os valores.';
-      const hoje = R.hojeSP();
-      const d = dietaAtiva();
-      if (d) salvarDieta(d, { kcal: Math.round(k) });
-      else if (Math.round(k) !== metaKcalEm(hoje)) {
-        const ex = cache.kcal_targets.find((t) => t.effective_from === hoje);
-        gravarLinha('kcal_targets', { id: ex ? ex.id : novoId(), effective_from: hoje, kcal: Math.round(k), reason: 'Ajuste manual' });
-      }
-      salvarSettings({ kcal_adjust: Math.round(aj), surplus_band_min: Math.round(a), surplus_band_max: Math.round(b) });
-      return null;
-    },
-  }),
+  pesos: (id) => {
+    const d = dietaPorId(id);
+    const o = objetivosDe(d);
+    return {
+      titulo: 'Peso inicial e alvo',
+      sub: d ? `Plano ${esc(d.name)}` : '',
+      campos: [
+        { k: 'start_weight_kg', rotulo: 'Peso inicial', tipo: 'decimal', valor: paraCampo(o.pesoInicial, 2), sufixo: 'kg', dica: 'no começo do plano' },
+        { k: 'target_weight_kg', rotulo: 'Peso alvo', tipo: 'decimal', valor: paraCampo(o.pesoAlvo, 2), sufixo: 'kg' },
+      ],
+      salvar: (v) => {
+        const a = num(v.start_weight_kg); const b = num(v.target_weight_kg);
+        if (!d) return 'Esse plano não existe mais.';
+        if (!(a > 30 && b > 30)) return 'Confira os pesos.';
+        salvarObjetivo(d, { start_weight_kg: a, target_weight_kg: b });
+        return null;
+      },
+    };
+  },
+  ganho: (id) => {
+    const d = dietaPorId(id);
+    const o = objetivosDe(d);
+    return {
+      titulo: 'Ganho semanal',
+      sub: d ? `Plano ${esc(d.name)}` : '',
+      campos: [
+        { k: 'gain_min_kg', rotulo: 'Mínimo', tipo: 'decimal', valor: paraCampo(o.ganhoMin, 2), sufixo: 'kg', dica: 'abaixo disso, some calorias' },
+        { k: 'gain_ideal_kg', rotulo: 'Ideal', tipo: 'decimal', valor: paraCampo(o.ganhoIdeal, 2), sufixo: 'kg' },
+        { k: 'gain_max_kg', rotulo: 'Máximo', tipo: 'decimal', valor: paraCampo(o.ganhoMax, 2), sufixo: 'kg', dica: 'acima disso, reduza calorias' },
+      ],
+      salvar: (v) => {
+        const a = num(v.gain_min_kg); const b = num(v.gain_ideal_kg); const c = num(v.gain_max_kg);
+        if (!d) return 'Esse plano não existe mais.';
+        if (!(a !== null && b !== null && c !== null && a <= b && b <= c && b > 0)) return 'Use mínimo ≤ ideal ≤ máximo.';
+        salvarObjetivo(d, { gain_min_kg: a, gain_ideal_kg: b, gain_max_kg: c });
+        return null;
+      },
+    };
+  },
+  dobra: (id) => {
+    const d = dietaPorId(id);
+    return {
+      titulo: 'Limite da dobra',
+      sub: d ? `Plano ${esc(d.name)}` : '',
+      campos: [{ k: 'skinfold_limit_mm', rotulo: 'Subida máxima por semana', tipo: 'decimal', valor: paraCampo(objetivosDe(d).limiteDobra, 2), sufixo: 'mm' }],
+      salvar: (v) => {
+        const a = num(v.skinfold_limit_mm);
+        if (!d) return 'Esse plano não existe mais.';
+        if (!(a > 0)) return 'Confira o limite.';
+        salvarObjetivo(d, { skinfold_limit_mm: a });
+        return null;
+      },
+    };
+  },
+  kcal: (id) => {
+    const d = dietaPorId(id);
+    const o = objetivosDe(d);
+    return {
+      titulo: 'Meta de calorias',
+      sub: d ? `Plano ${esc(d.name)}` : '',
+      campos: [
+        { k: 'kcal', rotulo: 'Meta por dia', tipo: 'int', valor: String(d ? metaDaDieta(d) : metaKcalEm(R.hojeSP())), sufixo: 'kcal' },
+        { k: 'kcal_adjust', rotulo: 'Ajuste quando fora do ritmo', tipo: 'int', valor: String(o.ajusteKcal), sufixo: 'kcal' },
+        { k: 'surplus_band_min', rotulo: 'Saldo diário ideal: de', tipo: 'int', valor: String(o.saldoMin), sufixo: 'kcal' },
+        { k: 'surplus_band_max', rotulo: 'até', tipo: 'int', valor: String(o.saldoMax), sufixo: 'kcal' },
+      ],
+      salvar: (v) => {
+        const k = num(v.kcal); const aj = num(v.kcal_adjust); const a = num(v.surplus_band_min); const b = num(v.surplus_band_max);
+        if (!d) return 'Esse plano não existe mais.';
+        if (!(k > 800) || aj === null || a === null || b === null || a > b) return 'Confira os valores.';
+        salvarDieta(d, { kcal: Math.round(k), goals: { ...(d.goals || {}), kcal_adjust: Math.round(aj), surplus_band_min: Math.round(a), surplus_band_max: Math.round(b) } });
+        return null;
+      },
+    };
+  },
   horarios: () => ({
     titulo: 'Horários',
     campos: [
@@ -4114,7 +4219,7 @@ const EDITORES = {
     campos: [{ k: 'display_name', rotulo: 'Nome', tipo: 'text', valor: cache.settings.display_name || '' }],
     salvar: (v) => { salvarSettings({ display_name: v.display_name.slice(0, 40) || null }); return null; },
   }),
-  refeicao: (id) => {
+  refeicao: (id, planoId) => {
     const m = id ? derivados().refeicoes.get(id) : null;
     return {
       titulo: m ? 'Editar refeição' : 'Nova refeição',
@@ -4136,6 +4241,9 @@ const EDITORES = {
         });
         const pos = todas.findIndex((x) => x.id === (m ? m.id : null)) + 1;
         gravarLinha('meal_types', { ...(m || {}), id: novoIdRef, name: v.name.slice(0, 40), default_time: hora, active: m ? m.active : true, sort: pos });
+        // Criada dentro de um plano: já entra nele.
+        const plano = !m && planoId && dietaPorId(planoId);
+        if (plano) salvarDieta(plano, { meals: [...(plano.meals || []), { meal_type_id: novoIdRef, items: [] }] });
         processarFila();
         return null;
       },
@@ -4667,9 +4775,10 @@ async function codigoDeBarras(destino) {
   }
 }
 
-/* ---------- 4p. Dietas ----------
-   Lista das dietas e, em cada uma, as refeições com os alimentos previstos. Usar uma dieta
-   faz cada refeição vazia do dia abrir "prevista", para confirmar ou ajustar. */
+/* ---------- 4p. Planos ----------
+   Lista dos planos e, em cada um, período, objetivo, metas e as refeições com os alimentos
+   previstos. No plano em andamento, cada refeição vazia do dia abre "prevista", para confirmar
+   ou ajustar. Quando o plano acaba, o resultado (4q) fecha o período. */
 
 function resumoMacrosTexto(t) {
   return `P ${fmt.int(t.p)} · C ${fmt.int(t.c)} · G ${fmt.int(t.g)}`;
@@ -4677,7 +4786,7 @@ function resumoMacrosTexto(t) {
 
 function avisoSoLocal() {
   return (soLocal.diets || soLocal.diet_days) && !MODO_LOCAL
-    ? `<p class="dica alerta">${ic(P.atencao, 18)}<span>As dietas estão só neste aparelho. Para guardar no Supabase, rode <b>supabase/003_dietas.sql</b> no SQL Editor; o app envia sozinho depois.</span></p>` : '';
+    ? `<p class="dica alerta">${ic(P.atencao, 18)}<span>Os planos estão só neste aparelho. Para guardar no Supabase, rode <b>supabase/003_dietas.sql</b> no SQL Editor (de novo, se já tinha rodado: ele ganhou colunas); o app envia sozinho depois.</span></p>` : '';
 }
 
 function renderDietas() {
@@ -4691,6 +4800,7 @@ function renderDietas() {
     const ativa = hoje && hoje.id === d.id;
     return `<button type="button" class="dieta-cartao press${ativa ? ' is-ativa' : ''}" data-acao="abrir-dieta" data-id="${d.id}">
       <span class="dc-topo"><span class="dc-nome">${esc(d.name)}</span>${ativa ? `<span class="chip chip-icone c-ok">${ic(P.check, 12, 3)}Hoje</span>` : ''}</span>
+      <span class="li-sub num">${subPlano(d)}</span>
       <span class="dc-kcal num"><b>${fmt.int(metaDaDieta(d))}</b> <small>kcal de meta · ${fmt.int(t.kcal)} previstas</small></span>
       <span class="ltv-macros num">${macrosIcHTML(t, { int: true })}<span class="dc-n">${n} ${n === 1 ? 'refeição' : 'refeições'}</span></span>
     </button>`;
@@ -4698,18 +4808,18 @@ function renderDietas() {
   el.innerHTML = `
     <div class="barra-topo">
       <button type="button" class="btn-circ press" data-acao="voltar" aria-label="Voltar">${ic(P.voltar, 20, 2.2)}</button>
-      <button type="button" class="btn-escuro press" data-acao="dieta-nova">${ic(P.mais, 18, 2.4)}Nova dieta</button>
+      <button type="button" class="btn-escuro press" data-acao="dieta-nova">${ic(P.mais, 18, 2.4)}Novo plano</button>
     </div>
     <header class="cabecalho cabecalho-pilha">
-      <p class="sobretitulo num">${hoje ? `Hoje: ${esc(hoje.name)}` : 'Nenhuma dieta hoje'}</p>
-      <h1 class="titulo">Dietas</h1></header>
+      <p class="sobretitulo num">${hoje ? `Hoje: ${esc(hoje.name)}` : 'Nenhum plano hoje'}</p>
+      <h1 class="titulo">Planos</h1></header>
     ${avisoSoLocal()}
     ${lista.length ? `<div class="dietas-lista">${cartoes}</div>` : `<div class="cartao vazio-dieta">
       <span class="icone-44 icone-violeta">${ic(P.prato, 24, 1.8)}</span>
-      <h2 class="h2-16">Monte suas dietas</h2>
-      <p class="texto-14">Cada dieta tem a própria meta de calorias, as metas de macros, as refeições e os alimentos de cada uma. Troque no topo do Hoje: bulking num período, cutting no outro. Peso, medidas e estatísticas continuam os mesmos.</p>
-      <button type="button" class="btn-principal press" data-acao="dieta-nova">${ic(P.mais, 18, 2.4)}Criar dieta</button></div>`}
-    <p class="nota-rodape">Trocar a dieta no Hoje vale daquele dia em diante. Os dias anteriores continuam com a dieta que tinham.</p>`;
+      <h2 class="h2-16">Monte seus planos</h2>
+      <p class="texto-14">Cada plano tem início e fim, objetivo, meta de calorias, metas de macros e as refeições com os alimentos. Quando acaba, você vê o resultado do período.</p>
+      <button type="button" class="btn-principal press" data-acao="dieta-nova">${ic(P.mais, 18, 2.4)}Criar plano</button></div>`}
+    <p class="nota-rodape">Só um plano vale por vez. Começar outro encerra o atual na véspera.</p>`;
 }
 
 /** Meta de calorias da dieta (dietas antigas sem meta usam a geral de hoje). */
@@ -4722,18 +4832,20 @@ function renderDieta() {
   const d = estado.dieta && dietaPorId(estado.dieta.id);
   if (!cache.settings || !d) {
     el.innerHTML = `<div class="barra-topo"><button type="button" class="btn-circ press" data-acao="voltar" aria-label="Voltar">${ic(P.voltar, 20, 2.2)}</button></div>
-      ${cache.settings ? '<div class="cartao"><p class="texto-14">Essa dieta não existe mais.</p></div>' : ''}`;
+      ${cache.settings ? '<div class="cartao"><p class="texto-14">Esse plano não existe mais.</p></div>' : ''}`;
     return;
   }
+  const hoje = R.hojeSP();
+  const st = statusPlano(d);
   const t = totaisDieta(d);
   const meta = metaDaDieta(d);
   const metas = metasDe(d);
+  const o = objetivosDe(d);
   const dif = t.kcal - meta;
   const vazia = t.kcal === 0;
   const ultimoDia = vazia ? ultimoDiaComRegistro() : null;
   const novo = estado.dietaNovoItem;
   estado.dietaNovoItem = null;
-  const ehHoje = (dietaAtiva() || {}).id === d.id;
   const incluidas = refeicoesNaDieta(d);
   const ids = new Set(incluidas.map((m) => m.id));
   const fora = [...cache.meal_types].filter((m) => !ids.has(m.id)).sort(porHorario);
@@ -4755,78 +4867,163 @@ function renderDieta() {
           aria-label="${esc(e.food_name)}: ${q.texto}, ${fmt.int(v.kcal)} kcal. Toque para mudar a quantidade.">
           <span class="nr-texto"><span class="nr-nome">${esc(e.food_name)}</span><span class="nr-sub num"><span class="dr-qtd">${q.html}</span>${macrosIcHTML(v, { int: true })}</span></span>
           <span class="nr-kcal num">${fmt.int(v.kcal)}<small> kcal</small></span></button>
-        <button type="button" class="nr-tirar press hit" data-acao="dieta-item-tirar" data-meal="${m.id}" data-id="${e.id}" aria-label="Tirar ${esc(e.food_name)} da dieta">${ic(P.menos, 14, 2.6)}</button></li>`;
+        <button type="button" class="nr-tirar press hit" data-acao="dieta-item-tirar" data-meal="${m.id}" data-id="${e.id}" aria-label="Tirar ${esc(e.food_name)} do plano">${ic(P.menos, 14, 2.6)}</button></li>`;
     }).join('');
     const ultimo = !itens.length ? ultimoDiaComRefeicao(m.id) : null;
-    const copiar = ultimo ? `<button type="button" class="dr-copiar press" data-acao="dieta-copiar" data-meal="${m.id}" data-data="${ultimo}">${ic(P.copiar, 16, 2)}Copiar de ${ultimo === R.hojeSP() ? 'hoje' : diaMes(ultimo)}</button>` : '';
+    const copiar = ultimo ? `<button type="button" class="dr-copiar press" data-acao="dieta-copiar" data-meal="${m.id}" data-data="${ultimo}">${ic(P.copiar, 16, 2)}Copiar de ${ultimo === hoje ? 'hoje' : diaMes(ultimo)}</button>` : '';
     return `<section class="dieta-ref" aria-labelledby="dr-${m.id}">
-      <div class="dr-topo"><span class="dr-hora num">${m.default_time || '—'}</span>
-        <h2 id="dr-${m.id}">${esc(m.name)}</h2>
+      <div class="dr-topo"><h2 id="dr-${m.id}"><button type="button" class="dr-editar press" data-acao="editar" data-ed="refeicao" data-id="${m.id}"
+          aria-label="${esc(m.name)}, às ${m.default_time || 'sem horário'}. Toque para mudar o nome ou o horário.">
+          <span class="dr-hora num">${m.default_time || '—'}</span><span class="dr-nome">${esc(m.name)}</span></button></h2>
         ${itens.length ? `<span class="dr-kcal num">${fmt.int(tm.kcal)}<small> kcal</small></span>` : ''}</div>
       ${itens.length ? `<ol class="nesta-lista dr-lista">${linhas}</ol>` : ''}
       <div class="dr-acoes">
         <button type="button" class="dr-add press" data-acao="dieta-add" data-meal="${m.id}">${ic(P.mais, 16, 2.4)}${itens.length ? 'Alimento' : 'Adicionar alimentos'}</button>
         ${copiar}
-        <button type="button" class="dr-tirar-ref press" data-acao="dieta-ref-tirar" data-meal="${m.id}" aria-label="Tirar ${esc(m.name)} desta dieta">Tirar da dieta</button></div>
+        <button type="button" class="dr-tirar-ref press" data-acao="dieta-ref-tirar" data-meal="${m.id}" aria-label="Tirar ${esc(m.name)} deste plano">Tirar do plano</button></div>
     </section>`;
   }).join('');
 
+  // Período: datas, quanto já passou e o que dá para fazer agora.
+  let periodo;
+  if (st === 'rascunho') {
+    periodo = `<section class="cartao plano-periodo" aria-label="Período">
+      <p class="texto-14">Sem datas ainda. Comece o plano para ele valer no Hoje: só um plano vale por vez.</p>
+      <button type="button" class="btn-principal press" data-acao="plano-comecar">${ic(P.bandeira, 20, 2.2)}Começar este plano</button></section>`;
+  } else {
+    const ate = st === 'agendado' ? d.started_on : (d.ends_on < hoje ? d.ends_on : hoje);
+    const { n, total } = diaDoPlano(d, ate);
+    const frac = st === 'agendado' ? 0 : Math.max(0, Math.min(1, n / total));
+    const restam = R.diasEntre(hoje, d.ends_on);
+    const linha = st === 'agendado' ? `Começa em ${R.diasEntre(hoje, d.started_on)} ${R.diasEntre(hoje, d.started_on) === 1 ? 'dia' : 'dias'} · ${total} dias`
+      : st === 'encerrado' ? `${total} dias · encerrado`
+        : `Dia ${n} de ${total} · ${restam === 0 ? 'último dia' : `faltam ${restam} ${restam === 1 ? 'dia' : 'dias'}`}`;
+    const acoes = st === 'ativo'
+      ? `<div class="pp-acoes"><button type="button" class="btn-claro press" data-acao="abrir-resultado">Ver resultado até agora</button>
+          <button type="button" class="btn-texto is-perigo press" data-acao="plano-encerrar">Encerrar hoje</button></div>`
+      : st === 'agendado'
+        ? `<button type="button" class="btn-principal press" data-acao="plano-comecar">${ic(P.bandeira, 20, 2.2)}Começar agora</button>`
+        : `<button type="button" class="btn-principal press" data-acao="abrir-resultado">${ic(P.bandeira, 20, 2.2)}Ver o resultado</button>`;
+    periodo = `<section class="cartao plano-periodo" aria-label="Período">
+      <button type="button" class="pp-datas press" data-acao="plano-periodo" aria-label="Período: de ${dataCurta(d.started_on)} a ${dataCurta(d.ends_on)}. Toque para mudar as datas.">
+        <span class="pp-data"><span class="rotulo-12">Início</span><b class="num">${dataCurta(d.started_on)}</b></span>
+        <span class="pp-seta" aria-hidden="true">${ic(P.avancar, 18, 2.2)}</span>
+        <span class="pp-data fim"><span class="rotulo-12">Fim</span><b class="num">${dataCurta(d.ends_on)}</b></span></button>
+      <span class="pc-barra" aria-hidden="true"><span style="transform:scaleX(${frac.toFixed(4)})"></span></span>
+      <p class="pp-linha num">${linha}</p>
+      ${acoes}</section>`;
+  }
+
   const regra = (k) => { const g = metas[k]; return g ? fmt.int(num(g.target_g)) : '–'; };
+  const STATUS = { rascunho: 'Rascunho', agendado: 'Plano agendado', ativo: 'Plano em andamento', encerrado: 'Plano encerrado' };
   el.innerHTML = `
     <div class="barra-topo">
       <button type="button" class="btn-circ press" data-acao="voltar" aria-label="Voltar">${ic(P.voltar, 20, 2.2)}</button>
       <button type="button" class="btn-circ press" data-acao="dieta-menu" aria-label="Renomear, duplicar ou apagar">${PONTOS}</button>
     </div>
     <header class="cabecalho cabecalho-pilha">
-      <p class="sobretitulo num">${ehHoje ? 'Dieta de hoje' : 'Dieta'}</p>
+      <p class="sobretitulo num">${STATUS[st]}</p>
       <h1 class="titulo">${esc(d.name)}</h1></header>
     ${avisoSoLocal()}
-    <section class="cartao" aria-label="Previsto pela dieta">
+    ${periodo}
+    <h2 class="titulo-grupo">Objetivo</h2>
+    <div class="grupo">
+      ${linhaAjuste({ acao: 'editar', dados: `data-ed="pesos" data-id="${d.id}"`, titulo: 'Peso inicial → alvo', valor: `${fmt.d1(o.pesoInicial)} → ${fmt.d1(o.pesoAlvo)} kg` })}
+      ${linhaAjuste({ acao: 'editar', dados: `data-ed="ganho" data-id="${d.id}"`, titulo: 'Ganho semanal', sub: `ideal ${fmt.d2(o.ganhoIdeal)} · média das 2 últimas semanas`, valor: `${fmt.d2(o.ganhoMin)}–${fmt.d2(o.ganhoMax)} kg` })}
+      ${linhaAjuste({ acao: 'editar', dados: `data-ed="dobra" data-id="${d.id}"`, titulo: 'Limite da dobra abdominal', sub: `acima disso, alerta e −${fmt.int(o.ajusteKcal)} kcal`, valor: `${fmt.d1(o.limiteDobra)} mm/sem` })}
+    </div>
+    <h2 class="titulo-grupo">Metas</h2>
+    <div class="grupo">
+      ${linhaAjuste({ acao: 'editar', dados: `data-ed="kcal" data-id="${d.id}"`, titulo: 'Meta de calorias', sub: `±${fmt.int(o.ajusteKcal)} quando fora do ritmo · saldo +${fmt.int(o.saldoMin)} a +${fmt.int(o.saldoMax)}`, valor: `${fmt.int(meta)} kcal` })}
+      ${linhaAjuste({ acao: 'dieta-macros', titulo: 'Metas de macros', valor: `P ${regra('protein')} · C ${regra('carb')} · G ${regra('fat')}` })}
+    </div>
+    <h2 class="titulo-grupo">Refeições</h2>
+    <section class="cartao" aria-label="Previsto pelo plano">
       <div class="tr-topo"><p class="tr-kcal num"><span class="n">${fmt.int(t.kcal)}</span><span class="u">kcal previstas</span></p>
         <span class="tr-share num">${vazia ? '' : (Math.abs(dif) < 1 ? 'na meta' : `${sinal(dif)} vs. meta`)}</span></div>
       <div class="macro-blocos num">${blocoMacro('protein', 'Proteína', 'prot')}${blocoMacro('carb', 'Carbo', 'carb')}${blocoMacro('fat', 'Gordura', 'gord')}</div>
-      ${ehHoje
-        ? `<div class="dieta-em-uso"><span class="chip chip-26 chip-icone c-ok">${ic(P.check, 13, 2.8)}Hoje</span>
-            <span class="li-sub">Troque pelo botão no topo do Hoje.</span></div>`
-        : `<button type="button" class="btn-principal press" data-acao="dieta-usar">${ic(P.check, 20, 2.4)}Usar a partir de hoje</button>`}
     </section>
-    <h2 class="titulo-grupo">Metas desta dieta</h2>
-    <div class="grupo">
-      ${linhaAjuste({ acao: 'dieta-kcal', titulo: 'Meta de calorias', valor: `${fmt.int(meta)} kcal` })}
-      ${linhaAjuste({ acao: 'dieta-macros', titulo: 'Metas de macros', valor: `P ${regra('protein')} · C ${regra('carb')} · G ${regra('fat')}` })}
-    </div>
     ${ultimoDia ? `<button type="button" class="cartao-linha press" data-acao="dieta-copiar-dia" data-data="${ultimoDia}">
       <span class="icone-40 icone-violeta">${ic(P.copiar, 20)}</span>
-      <span class="cl-texto"><span class="cl-titulo">Começar pelo que comi em ${ultimoDia === R.hojeSP() ? 'hoje' : diaMes(ultimoDia)}</span>
+      <span class="cl-texto"><span class="cl-titulo">Começar pelo que comi em ${ultimoDia === hoje ? 'hoje' : diaMes(ultimoDia)}</span>
         <span class="cl-sub">Copia as refeições desse dia; depois é só ajustar</span></span>${ic(P.avancar, 20, 2)}</button>` : ''}
-    <h2 class="titulo-grupo">Refeições</h2>
-    <div class="dieta-refs">${secoes || '<div class="cartao"><p class="texto-14">Nenhuma refeição nesta dieta. Inclua abaixo.</p></div>'}</div>
-    ${fora.length ? `<div class="dr-fora"><span class="li-sub">Fora desta dieta</span>
-      ${fora.map((m) => `<button type="button" class="chip-ref press" data-acao="dieta-ref-incluir" data-meal="${m.id}">${ic(P.mais, 14, 2.6)} ${esc(m.name)}</button>`).join('')}</div>` : ''}
-    <p class="nota-rodape">Os valores vêm de Meus alimentos: corrigir um alimento corrige a dieta. Peso, medidas e estatísticas não dependem da dieta.</p>`;
+    <div class="dieta-refs">${secoes || '<div class="cartao"><p class="texto-14">Nenhuma refeição neste plano. Inclua abaixo.</p></div>'}</div>
+    <div class="dr-fora">${fora.length ? '<span class="li-sub">Fora deste plano</span>' : ''}
+      ${fora.map((m) => `<button type="button" class="chip-ref press" data-acao="dieta-ref-incluir" data-meal="${m.id}">${ic(P.mais, 14, 2.6)} ${esc(m.name)}</button>`).join('')}
+      <button type="button" class="chip-ref press" data-acao="editar" data-ed="refeicao" data-plano="${d.id}">${ic(P.mais, 14, 2.6)} Nova refeição</button></div>
+    <p class="nota-rodape">Os valores vêm de Meus alimentos: corrigir um alimento corrige o plano. O nome e o horário de uma refeição valem para todos os planos.</p>`;
 }
 
-/** Nova dieta: pede o nome; começa com as metas e as refeições de hoje. */
+/** Novo plano: nome e período; começa com as metas, o objetivo e as refeições do plano de hoje. */
 function novaDieta() {
   const n = cache.diets.length;
+  const hoje = R.hojeSP();
+  const atual = planoAtual();
   abrirEditor({
-    titulo: 'Nova dieta',
-    sub: 'Começa com as metas e as refeições de hoje; depois é só ajustar.',
-    campos: [{ k: 'name', rotulo: 'Nome', tipo: 'text', valor: n ? '' : 'Bulking', dica: 'ex.: Bulking, Cutting' }],
+    titulo: 'Novo plano',
+    sub: atual ? `Começa com o objetivo, as metas e as refeições de ${esc(atual.name)}. Se as datas cruzarem, ${esc(atual.name)} termina na véspera.`
+      : 'Começa com as metas e as refeições de hoje; depois é só ajustar.',
+    campos: [
+      { k: 'name', rotulo: 'Nome', tipo: 'text', valor: n ? '' : 'Bulking', dica: 'ex.: Bulking, Cutting' },
+      { k: 'ini', rotulo: 'Início', tipo: 'date', valor: hoje },
+      { k: 'fim', rotulo: 'Fim', tipo: 'date', valor: R.somarDias(hoje, DURACAO_PADRAO - 1), dica: '12 semanas por padrão' },
+    ],
     salvar: (v) => {
-      if (!v.name) return 'Dê um nome à dieta.';
-      const hoje = R.hojeSP();
+      if (!v.name) return 'Dê um nome ao plano.';
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(v.ini) || !/^\d{4}-\d{2}-\d{2}$/.test(v.fim)) return 'Escolha as datas.';
+      if (v.fim < v.ini) return 'O fim precisa vir depois do início.';
       const base = dietaDoDia(hoje);
       const meals = base ? (base.meals || []).map((m) => ({ meal_type_id: m.meal_type_id, items: [] }))
         : refeicoesDoDia(hoje).filter((m) => m.id !== OUTROS).map((m) => ({ meal_type_id: m.id, items: [] }));
       const macros = {};
       const atuais = metasMacro(hoje);
       MACROS.forEach((x) => { const g = atuais[x.k]; if (g) macros[x.k] = { macro: x.k, target_g: num(g.target_g), rule: g.rule, low_g: num(g.low_g), high_g: num(g.high_g) }; });
-      const d = salvarDieta({ id: novoId(), name: v.name.slice(0, 40), active: false, started_on: null, kcal: metaKcalEm(hoje), macros, meals, sort: n }, {});
-      // A primeira dieta já vale para hoje.
-      if (!base) selecionarDieta(hoje, d.id);
-      aposVoltar = () => { if (estado.tela === 'dietas' || estado.tela === 'hoje') irPara('dieta', { id: d.id }); };
+      const goals = { ...((base && base.goals) || {}) };
+      const peso = pesoReferencia();
+      if (peso) goals.start_weight_kg = arred(peso, 2);
+      const d = salvarDieta({ id: novoId(), name: v.name.slice(0, 40), active: false, started_on: null, ends_on: null, closed_at: null,
+        kcal: metaKcalEm(hoje), macros, meals, goals, sort: n }, {});
+      salvarPeriodo(d, v.ini, v.fim);
+      aposVoltar = () => { if (['dietas', 'hoje', 'dieta'].includes(estado.tela)) irPara('dieta', { id: d.id }); };
       return null;
+    },
+  });
+}
+
+/** Começar (rascunho ou agendado) ou mudar as datas do plano. */
+function periodoPlano(d, { comecar = false } = {}) {
+  const hoje = R.hojeSP();
+  const dur = d.started_on && d.ends_on ? R.diasEntre(d.started_on, d.ends_on) + 1 : DURACAO_PADRAO;
+  const ini = comecar ? hoje : (d.started_on || hoje);
+  const fim = comecar ? R.somarDias(hoje, dur - 1) : (d.ends_on || R.somarDias(ini, dur - 1));
+  const atual = planoAtual();
+  const outro = atual && atual.id !== d.id ? atual : null;
+  abrirEditor({
+    titulo: comecar ? `Começar ${esc(d.name)}` : 'Período do plano',
+    sub: outro ? `Só um plano vale por vez: ${esc(outro.name)} termina na véspera do início.` : 'Só um plano vale por vez.',
+    campos: [
+      { k: 'ini', rotulo: 'Início', tipo: 'date', valor: ini },
+      { k: 'fim', rotulo: 'Fim', tipo: 'date', valor: fim, dica: comecar ? `${Math.round(dur / 7)} semanas` : '' },
+    ],
+    salvar: (v) => salvarPeriodo(d, v.ini, v.fim),
+  });
+}
+
+/** Encerrar hoje: hoje vira o último dia e o resultado abre. */
+function encerrarPlano(d) {
+  abrirEditor({
+    titulo: `Encerrar ${esc(d.name)}?`,
+    html: `<p class="texto-14">Hoje passa a ser o último dia do plano (era ${dataCurta(d.ends_on)}). O resultado fica guardado e você pode começar outro plano.</p>`,
+    apagar: {
+      rotulo: 'Encerrar hoje', perigo: true,
+      fn: () => {
+        const antes = { ...d };
+        salvarDieta(d, { ends_on: R.hojeSP() });
+        vibrar(12);
+        aviso(`${d.name} encerrado`, { acao: 'Desfazer', fn: () => { gravarLinha('diets', antes); processarFila(); renderTelaAtual(); } });
+        aposVoltar = () => { if (estado.tela === 'dieta') irPara('resultado', { id: d.id }); };
+        return true;
+      },
     },
   });
 }
@@ -4835,31 +5032,134 @@ function menuDieta(d) {
   abrirEditor({
     titulo: d.name,
     campos: [{ k: 'name', rotulo: 'Nome', tipo: 'text', valor: d.name }],
-    html: `<button type="button" class="btn-claro press" data-acao="dieta-duplicar">${ic(P.copiar, 18, 2)}&nbsp;Duplicar dieta</button>`,
+    html: `<button type="button" class="btn-claro press" data-acao="dieta-duplicar">${ic(P.copiar, 18, 2)}&nbsp;Duplicar plano</button>`,
     salvar: (v) => {
-      if (!v.name) return 'Dê um nome à dieta.';
+      if (!v.name) return 'Dê um nome ao plano.';
       salvarDieta(d, { name: v.name.slice(0, 40) });
       return null;
     },
     apagar: {
-      rotulo: 'Apagar dieta', perigo: true,
+      rotulo: 'Apagar plano', perigo: true,
       fn: () => {
         const antes = { ...d };
         apagarLinha('diets', d.id);
         processarFila();
         aposVoltar = () => { if (estado.tela === 'dieta') voltar(); };
-        aviso(`${d.name} apagada`, { acao: 'Desfazer', fn: () => { gravarLinha('diets', antes); processarFila(); renderTelaAtual(); } });
+        aviso(`${d.name} apagado`, { acao: 'Desfazer', fn: () => { gravarLinha('diets', antes); processarFila(); renderTelaAtual(); } });
         return true;
       },
     },
   });
 }
 
-function usarDieta(d) {
-  const desfazer = selecionarDieta(R.hojeSP(), d.id);
-  vibrar(12);
-  renderTelaAtual();
-  aviso(`${d.name} a partir de hoje`, { acao: 'Desfazer', fn: () => { desfazer(); renderTelaAtual(); } });
+/* ---------- 4q. Resultado do plano ----------
+   O fechamento do período: peso (média da primeira semana contra a da última), ritmo, alvo,
+   calorias, proteína, pesagens e medidas (primeiro e último check-in). Abre sozinho como
+   cartão no Hoje quando o plano acaba; no plano em andamento, é parcial (até ontem). */
+
+function resumoDoPlano(d) {
+  const hoje = R.hojeSP();
+  const ontem = R.somarDias(hoje, -1);
+  // Em andamento: até ontem (hoje ainda está pela metade); no primeiro dia, só hoje.
+  const fim = d.ends_on < hoje ? d.ends_on : (d.started_on <= ontem ? ontem : hoje);
+  const dv = derivados();
+  const macros = {};
+  dv.totais.forEach((t, iso) => { macros[iso] = t; });
+  const checkins = cache.weekly_checkins.map((c) => ({ date: c.date, medidas: dv.medidas[c.week_number] || medidasDoCheckin(c) }));
+  return R.resumoPlano({
+    ini: d.started_on, fim, fimPlanejado: d.ends_on,
+    pesos: dv.pesos, kcal: dv.kcal, gasto: dv.gasto, macros,
+    metaKcal: metaKcalEm, metas: metasDe(d), checkins, objetivo: objetivosDe(d),
+  });
+}
+
+function renderResultado() {
+  const el = $('#resultado');
+  const d = estado.resultado && dietaPorId(estado.resultado.id);
+  const topo = `<div class="barra-topo"><button type="button" class="btn-circ press" data-acao="voltar" aria-label="Voltar">${ic(P.voltar, 20, 2.2)}</button></div>`;
+  if (!cache.settings || !d) { el.innerHTML = topo + (cache.settings ? '<div class="cartao"><p class="texto-14">Esse plano não existe mais.</p></div>' : ''); return; }
+  const st = statusPlano(d);
+  if (st === 'rascunho' || st === 'agendado') {
+    el.innerHTML = `${topo}<header class="cabecalho cabecalho-pilha"><p class="sobretitulo">Resultado</p><h1 class="titulo">${esc(d.name)}</h1></header>
+      <div class="cartao"><p class="texto-14">O plano ainda não começou. O resultado aparece a partir do primeiro dia.</p></div>`;
+    return;
+  }
+  const hoje = R.hojeSP();
+  // Abrir o resultado de um plano que acabou fecha o plano (o cartão some do Hoje).
+  if (d.ends_on <= hoje && !d.closed_at) salvarDieta(d, { closed_at: new Date().toISOString() });
+  const o = objetivosDe(d);
+  const r = resumoDoPlano(d);
+  const parcial = st === 'ativo';
+
+  // Veredito: o alvo, ou quanto o peso andou.
+  let titulo;
+  let icone = P.balanca;
+  let cls = 'c-violeta';
+  if (r.alcancouAlvo) { titulo = `Alvo de ${fmt.d1(r.alvo)} kg alcançado`; icone = P.check; cls = 'c-ok'; }
+  else if (r.variacao !== null) titulo = `${sinal(r.variacao, fmt.d2)} kg em ${r.dias} dias`;
+  else titulo = r.pesagens ? 'Poucas pesagens para medir o peso' : 'Nenhuma pesagem no período';
+  const frases = [];
+  if (r.pesoIni !== null && r.pesoFim !== null && r.variacao !== null) frases.push(`Média de ${fmt.d2(r.pesoIni)} kg na primeira semana e ${fmt.d2(r.pesoFim)} kg na última.`);
+  if (r.ritmo !== null) {
+    const txt = { abaixo: 'abaixo da faixa', rapido: 'acima da faixa', no_ritmo: 'dentro da faixa' }[r.ritmoStatus] || '';
+    frases.push(`Ritmo de ${sinal(r.ritmo, fmt.d2)} kg/semana, ${txt} de ${fmt.d2(o.ganhoMin)} a ${fmt.d2(o.ganhoMax)}.`);
+    if (r.ritmoStatus === 'no_ritmo') { icone = P.check; cls = 'c-ok'; } else if (!r.alcancouAlvo) { icone = P.atencao; cls = 'c-alerta'; }
+  } else if (r.dias < 14) frases.push('O ritmo semanal aparece a partir de 14 dias de plano.');
+  if (r.faltaAlvo !== null && !r.alcancouAlvo) frases.push(`Faltam ${fmt.d1(r.faltaAlvo)} kg para os ${fmt.d1(r.alvo)} kg do alvo.`);
+  if (parcial) frases.push(`Parcial: dia ${diaDoPlano(d, hoje).n} de ${r.diasPlanejados}.`);
+
+  const de = (x, f, u) => (x === null ? '—' : `${f(x)} <small>${u}</small>`);
+  const blocos = [
+    ['Peso no começo', de(r.pesoIni, fmt.d2, 'kg'), 'média da 1ª semana', ''],
+    ['Peso no fim', de(r.pesoFim, fmt.d2, 'kg'), parcial ? 'média dos últimos 7 dias' : 'média da última semana', ''],
+    ['Variação', r.variacao === null ? '—' : `${sinal(r.variacao, fmt.d2)} <small>kg</small>`, o.pesoAlvo ? `alvo ${fmt.d1(o.pesoAlvo)} kg` : '', ''],
+    ['Ritmo médio', r.ritmo === null ? '—' : `${sinal(r.ritmo, fmt.d2)} <small>kg/sem</small>`, `ideal ${fmt.d2(o.ganhoIdeal)}`, r.ritmoStatus && r.ritmoStatus !== 'no_ritmo' ? 'alerta' : (r.ritmoStatus ? 'ok' : '')],
+    ['Média ingerida', de(r.mediaKcal, fmt.int, 'kcal'), r.mediaMeta === null ? '' : `meta média ${fmt.int(r.mediaMeta)}`, ''],
+    ['Dias na meta', `${r.diasNaMeta}<small> de ${r.diasKcal}</small>`, 'até 5% da meta de kcal', ''],
+    ['Saldo médio', r.saldoMedio === null ? '—' : `${sinal(r.saldoMedio)} <small>kcal/dia</small>`, r.saldoMedio === null ? 'sem gasto registrado' : `faixa +${fmt.int(o.saldoMin)} a +${fmt.int(o.saldoMax)}`,
+      r.saldoMedio === null ? '' : (r.saldoMedio < o.saldoMin || r.saldoMedio > o.saldoMax ? 'alerta' : 'ok')],
+    ['Proteína média', r.macros ? `${fmt.int(r.macros.p)} <small>g/dia</small>` : '—', r.diasProteina === null ? '' : `meta batida em ${r.diasProteina} de ${r.diasKcal} dias`, ''],
+    ['Pesagens', `${r.pesagens}<small> de ${r.dias}</small>`, 'dias com peso', r.pesagens < r.dias ? 'alerta' : ''],
+    ['Calorias anotadas', `${r.diasKcal}<small> de ${r.dias}</small>`, 'dias com refeições', r.diasKcal < r.dias ? 'alerta' : ''],
+  ].map(([rot, v, sub, c]) => `<div class="bloco"><span class="rotulo-12">${rot}</span>
+      <span class="v num">${v}</span><span class="s num ${c}">${sub}</span></div>`).join('');
+
+  const NOMES = { braco: 'Braço', ombros: 'Ombros', peitoral: 'Peitoral', abdomen: 'Abdômen', coxa: 'Coxa', gluteos: 'Glúteos', panturrilha: 'Panturrilha', dobra: 'Dobra abdominal' };
+  let medidas = '<p class="texto-14">Nenhum check-in no período.</p>';
+  if (r.medidas) {
+    const linhas = R.MEDIDAS.filter((k) => r.medidas.inicio[k] !== null || r.medidas.fim[k] !== null).map((k) => {
+      const u = k === 'dobra' ? 'mm' : 'cm';
+      const a = r.medidas.inicio[k];
+      const b = r.medidas.fim[k];
+      const sub = r.medidas.checkins > 1 && a !== null && b !== null ? `${fmt.d1(a)} → ${fmt.d1(b)} ${u}` : `${fmt.d1(a !== null ? a : b)} ${u}`;
+      const dl = r.medidas.delta[k];
+      return `<div><dt><b>${NOMES[k]}</b><span class="num">${sub}</span></dt><dd class="num">${dl === null ? '—' : `${sinal(dl, fmt.d1, 0.04)} ${u}`}</dd></div>`;
+    }).join('');
+    const quando = r.medidas.checkins > 1 ? `${r.medidas.checkins} check-ins, de ${dataCurta(r.medidas.de)} a ${dataCurta(r.medidas.ate)}.` : `Um check-in, em ${dataCurta(r.medidas.de)}: a comparação precisa de dois.`;
+    medidas = `<p class="texto-14 num">${quando}</p><dl class="lista-def">${linhas}</dl>`;
+  }
+
+  const semanasHTML = r.semanas.map((w) => `<div><dt><b>Semana ${w.n}</b><span class="num">${intervalo(w.inicio, w.fim)}${w.dias < 7 ? ` · ${w.dias} ${w.dias === 1 ? 'dia' : 'dias'}` : ''}</span></dt>
+      <dd class="num">${w.media === null ? '—' : `${fmt.d2(w.media)} kg`}<small class="res-kcal">${w.mediaKcal === null ? '' : ` · ${fmt.int(w.mediaKcal)} kcal`}</small></dd></div>`).join('');
+
+  el.innerHTML = `${topo}
+    <header class="cabecalho cabecalho-pilha">
+      <p class="sobretitulo num">${parcial ? 'Resultado até agora' : 'Resultado do plano'} · ${dataCurta(d.started_on)} – ${dataCurta(d.ends_on)}</p>
+      <h1 class="titulo">${esc(d.name)}</h1></header>
+    <section class="cartao veredito" aria-labelledby="res-h">
+      <div class="vd-topo"><span class="icone-44r ${cls}">${ic(icone, 22, 2.3)}</span>
+        <div class="vd-texto"><h2 id="res-h" class="num">${titulo}</h2><p class="num">${frases.join(' ')}</p></div></div>
+    </section>
+    <div class="blocos-2">${blocos}</div>
+    <section class="cartao medidas-semana" aria-labelledby="res-med-h">
+      <h2 id="res-med-h" class="h2-16">Medidas</h2>
+      ${medidas}
+    </section>
+    ${r.semanas.length ? `<section class="cartao medidas-semana" aria-labelledby="res-sem-h">
+      <h2 id="res-sem-h" class="h2-16">Semana a semana</h2>
+      <p class="texto-14">Média de peso e de calorias de cada semana do plano.</p>
+      <dl class="lista-def">${semanasHTML}</dl></section>` : ''}
+    <p class="nota-rodape">Peso: média dos 7 primeiros dias contra a dos 7 últimos. Calorias e proteína contam só os dias com refeições anotadas.</p>`;
 }
 
 /** Copia para a dieta o que foi comido numa refeição (ou no dia todo) de uma data. */
@@ -4884,12 +5184,12 @@ function copiarParaDieta(d, data, mealId = null) {
    5. NAVEGAÇÃO, EVENTOS GLOBAIS E SERVICE WORKER
    ===================================================================== */
 
-const PROFUNDIDADE = { login: 0, hoje: 0, evolucao: 1, semana: 1, ajustes: 1, refeicao: 2, alimentos: 2, metas: 2, checkin: 2, dietas: 2, dieta: 3, alimento: 4 };
+const PROFUNDIDADE = { login: 0, hoje: 0, evolucao: 1, semana: 1, ajustes: 1, refeicao: 2, alimentos: 2, metas: 2, checkin: 2, dietas: 2, dieta: 3, resultado: 4, alimento: 4 };
 const ABAS = new Set(['hoje', 'evolucao', 'semana', 'ajustes']);
 const RENDER = {
   login: renderLogin, hoje: renderHoje, evolucao: renderEvolucao, semana: renderSemana, ajustes: renderAjustes,
   refeicao: renderRefeicao, alimentos: renderAlimentos, alimento: renderAlimento, metas: renderMetas, checkin: renderCheckin,
-  dietas: renderDietas, dieta: renderDieta,
+  dietas: renderDietas, dieta: renderDieta, resultado: renderResultado,
 };
 const rolagens = {};     // posição de rolagem de cada tela
 let aposVoltar = null;   // ação para depois de um history.back()
@@ -4899,6 +5199,7 @@ function hashDe(s) {
   if (s.tela === 'alimento') return `#alimento/${s.id || 'novo'}`;
   if (s.tela === 'checkin') return `#checkin/${s.semana}`;
   if (s.tela === 'dieta') return `#dieta/${s.id}`;
+  if (s.tela === 'resultado') return `#resultado/${s.id}`;
   return '#' + s.tela;
 }
 
@@ -4908,7 +5209,7 @@ function estadoDoHash(hash) {
   if (tela === 'refeicao') return a && /^\d{4}-\d{2}-\d{2}$/.test(b || '') ? { tela, mealId: a, data: b } : null;
   if (tela === 'alimento') return { tela, id: a && a !== 'novo' ? a : null };
   if (tela === 'checkin') return { tela, semana: Number(a) || null };
-  if (tela === 'dieta') return a ? { tela, id: a } : null;
+  if (tela === 'dieta' || tela === 'resultado') return a ? { tela, id: a } : null;
   return { tela };
 }
 
@@ -4925,6 +5226,7 @@ function aplicarParams(s, novo = false) {
     estado.metas = rascunhoMetas(estado.metasDieta);
   }
   if (s.tela === 'dieta') estado.dieta = { id: s.id };
+  if (s.tela === 'resultado') estado.resultado = { id: s.id };
   if (s.tela === 'checkin' && (novo || !estado.checkin || estado.checkin.w !== (s.semana || semanaAtual()))) estado.checkin = rascunhoCheckin(s.semana || semanaAtual());
 }
 
@@ -5375,44 +5677,24 @@ const ACOES = {
     if (!d) return;
     const meals = (d.meals || []).map((m) => ({ ...m, items: (m.items || []).map((it) => ({ ...it, id: novoId() })) }));
     const { updated_at, ...resto } = d;
-    const copia = salvarDieta({ ...resto, id: novoId(), name: `${d.name} (cópia)`.slice(0, 40), active: false, started_on: null, meals, sort: cache.diets.length }, {});
+    const copia = salvarDieta({ ...resto, id: novoId(), name: `${d.name} (cópia)`.slice(0, 40), active: false, started_on: null, ends_on: null, closed_at: null, meals, sort: cache.diets.length }, {});
     aposVoltar = () => { if (estado.tela === 'dieta') { history.replaceState({ tela: 'dieta', id: copia.id }, '', hashDe({ tela: 'dieta', id: copia.id })); estado.dieta = { id: copia.id }; renderDieta(); } };
     fecharSheet();
-    aviso('Dieta duplicada. Esta é a cópia.');
+    aviso('Plano duplicado. Esta é a cópia, ainda sem datas.');
   },
-  'dieta-usar': () => { const d = dietaPorId(estado.dieta.id); if (d) usarDieta(d); },
+  'plano-comecar': () => { const d = dietaPorId(estado.dieta.id); if (d) periodoPlano(d, { comecar: true }); },
+  'plano-periodo': () => { const d = dietaPorId(estado.dieta.id); if (d) periodoPlano(d); },
+  'plano-encerrar': () => { const d = dietaPorId(estado.dieta.id); if (d) encerrarPlano(d); },
+  'abrir-resultado': (el) => irPara('resultado', { id: el.dataset.id || estado.dieta.id }),
+  'editar-refeicoes': () => {
+    const d = dietaDoDia(estado.data) || dietaAtiva();
+    if (d) irPara('dieta', { id: d.id }); else novaDieta();
+  },
   'seletor-abrir': (el) => abrirSeletorDieta(el),
   'seletor-fechar': () => fecharSeletorDieta(),
-  'menu-editar-dieta': (el) => { fecharSeletorDieta({ focar: false }); irPara('dieta', { id: el.dataset.id }); },
+  'menu-resultado': (el) => { fecharSeletorDieta({ focar: false }); irPara('resultado', { id: el.dataset.id }); },
   'menu-nova-dieta': () => { fecharSeletorDieta({ focar: false }); novaDieta(); },
-  'dieta-escolher': (el) => {
-    const data = estado.data;
-    const atual = dietaDoDia(data);
-    const d = dietaPorId(el.dataset.id);
-    if (!d || (atual && atual.id === d.id)) { fecharSeletorDieta(); return; }
-    // A marca muda antes de o menu sair: a escolha fica visível.
-    $$('#menu-dieta-painel [role="menuitemradio"]').forEach((x) => x.setAttribute('aria-checked', String(x === el)));
-    const desfazer = selecionarDieta(data, d.id);
-    vibrar(10);
-    renderHoje();
-    fecharSeletorDieta();
-    aviso(`${d.name} a partir de ${data === R.hojeSP() ? 'hoje' : diaMes(data)}`, { acao: 'Desfazer', fn: () => { desfazer(); renderTelaAtual(); } });
-  },
-  'dieta-kcal': () => {
-    const d = dietaPorId(estado.dieta.id);
-    if (!d) return;
-    abrirEditor({
-      titulo: 'Meta de calorias',
-      sub: `Dieta ${d.name}`,
-      campos: [{ k: 'kcal', rotulo: 'Meta por dia', tipo: 'int', valor: String(metaDaDieta(d)), sufixo: 'kcal', dica: 'vale nos dias com esta dieta' }],
-      salvar: (v) => {
-        const k = num(v.kcal);
-        if (!(k > 800)) return 'Confira a meta.';
-        salvarDieta(d, { kcal: Math.round(k) });
-        return null;
-      },
-    });
-  },
+  'dieta-escolher': (el) => { fecharSeletorDieta({ focar: false }); irPara('dieta', { id: el.dataset.id }); },
   'dieta-macros': () => irPara('metas', { dietaId: estado.dieta.id }),
   'dieta-ref-tirar': (el) => {
     const d = dietaPorId(estado.dieta.id);
@@ -5497,7 +5779,7 @@ const ACOES = {
     $('#evo-grafico').innerHTML = graficoHTML(estado.evoModo, largura);
   },
 
-  editar: (el) => abrirEditor(EDITORES[el.dataset.ed](el.dataset.id)),
+  editar: (el) => abrirEditor(EDITORES[el.dataset.ed](el.dataset.id, el.dataset.plano)),
   'editor-apagar': () => { const ed = estado.editor; if (ed && ed.apagar && ed.apagar.fn() !== false) { fecharSheet(); renderTelaAtual(); } },
   'ativar-push': async () => { await ativarNotificacoes(); renderAjustes(); },
   importar: () => { carregarXLSX().catch(() => {}); $('#arquivo-importar').click(); },
@@ -5710,6 +5992,7 @@ function iniciar() {
     });
   } else {
     if (MODO_LOCAL && !cache.settings) { cache = criarSemente(usuario.id); gravarCache(); }
+    migrarPlanos();
     const alvo = estadoDoHash(location.hash) || { tela: 'hoje' };
     history.replaceState({ tela: 'hoje' }, '', '#hoje');
     mostrar('hoje', { animar: false });

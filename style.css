@@ -175,7 +175,8 @@
   --lt-cartao-a: 96px;
   --lt-folga: 56px;                  /* espaço da ligação entre o trilho e os cartões */
   --lt-intervalo-a: 18px;            /* etiqueta do intervalo entre refeições, sobre o trilho */
-  --lt-desde-y: 7px;                 /* vão entre o trilho e o "sem comer" em cima do agora */
+  --lt-desde-y: 7px;
+  --pc-barra: 6px;                   /* barra de quanto do plano já passou */                 /* vão entre o trilho e o "sem comer" em cima do agora */
   --lt-pular: 34px;                  /* setas laterais: refeição anterior / próxima */
   --ltv-hora: 50px;                  /* lista vertical: coluna do horário */
   --ltv-ponto: 12px;                 /* e a bolinha no trilho */
@@ -1396,11 +1397,32 @@ body.com-sheet #palco { transform: translateY(12px) scale(0.92); border-radius: 
 .ltv-ok span { background: var(--violeta-fundo); color: var(--violeta-forte); }
 .ltv-cartao.entrou { animation: entrou 260ms var(--ease-out) backwards; }
 
-/* Hoje: botão da dieta logo abaixo do título e o menu que nasce dele */
-.dieta-botao {
-  align-self: flex-start; max-width: 100%; height: 40px; margin: -4px 0 2px; padding: 0 12px 0 6px; border-radius: 20px;
-  display: inline-flex; align-items: center; gap: 8px; background: var(--cartao-vidro-3); box-shadow: var(--sombra-leve);
+/* Hoje: o plano do momento logo abaixo do título (nome, início, fim e quanto passou) e o menu que nasce dele */
+.plano-cartao {
+  width: 100%; margin: -4px 0 2px; padding: 10px 14px 10px 8px; border-radius: var(--r-18);
+  display: flex; flex-direction: column; gap: 7px; text-align: left; background: var(--cartao-vidro-3); box-shadow: var(--sombra-leve);
 }
+.pc-topo { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.pc-nome { flex: 1; min-width: 0; font-size: 16px; font-weight: 750; letter-spacing: -0.01em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pc-dia { flex: none; font-size: 12px; font-weight: 700; color: var(--violeta-texto); letter-spacing: 0.01em; }
+.pc-barra { position: relative; display: block; height: var(--pc-barra); border-radius: calc(var(--pc-barra) / 2); background: var(--segmento); overflow: hidden; }
+.plano-cartao .pc-barra { margin-left: 6px; }
+.pc-barra > span { position: absolute; inset: 0; border-radius: inherit; background: var(--violeta); transform-origin: left center; }
+.pc-datas { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; padding-left: 6px; font-size: 12px; font-weight: 650; color: var(--texto-2); letter-spacing: 0.01em; }
+.pc-meio { color: var(--texto-3); font-weight: 700; }
+.plano-fim { box-shadow: var(--anel-item), var(--sombra-leve); }
+
+/* Tela do plano: período com início e fim */
+.plano-periodo { gap: 12px; }
+.pp-datas { display: flex; align-items: center; gap: 10px; width: 100%; text-align: left; }
+.pp-data { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.pp-data.fim { text-align: right; }
+.pp-data b { font-size: 20px; font-weight: 800; letter-spacing: -0.02em; }
+.pp-seta { flex: none; display: flex; color: var(--icone-suave); }
+.pp-linha { font-size: 13px; font-weight: 650; color: var(--texto-2); }
+.pp-acoes { display: flex; flex-direction: column; gap: 4px; }
+.res-kcal { font-size: 13px; font-weight: 650; color: var(--texto-2); }
+
 .db-icone { width: 28px; height: 28px; flex: none; border-radius: 14px; display: flex; align-items: center; justify-content: center; background: var(--violeta-fundo); color: var(--violeta-icone); }
 .db-nome { min-width: 0; font-size: 15px; font-weight: 750; letter-spacing: -0.01em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .db-seta { flex: none; display: flex; color: var(--texto-2); }
@@ -1502,6 +1524,9 @@ body.com-sheet #palco { transform: translateY(12px) scale(0.92); border-radius: 
 .dr-fora { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 0 4px; }
 .dr-fora .li-sub { width: 100%; }
 .dr-fora .chip-ref { display: inline-flex; align-items: center; gap: 2px; }
+/* Nome e horário da refeição: tocar edita (valem para todos os planos) */
+.dr-editar { display: inline-flex; align-items: baseline; gap: 8px; min-width: 0; max-width: 100%; text-align: left; }
+.dr-nome { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .dr-copiar { height: 36px; display: inline-flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 700; color: var(--violeta-texto); }
 
 /* ---------- 7. Movimento e preferências do sistema ---------- */

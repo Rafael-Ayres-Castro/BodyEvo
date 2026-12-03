@@ -417,6 +417,101 @@ function diasSeguidos(datas, hoje) {
   return n;
 }
 
+/* ---------- Resultado de um plano ----------
+   Não vem da planilha (ela não tem planos): é o fechamento de um período com início e fim. */
+
+/**
+ * Resumo de um plano no período [ini, fim] (fim = o último dia que já passou).
+ * dados = {
+ *   ini, fim, fimPlanejado,                 'AAAA-MM-DD'
+ *   pesos, kcal, gasto: { iso: número },    como em calcularSemanas
+ *   macros: { iso: { p, c, g } },           totais do dia (só dias com registro)
+ *   metaKcal: (iso) => kcal,                meta vigente no dia
+ *   metas: { protein: { target_g } },       metas de macros do plano
+ *   checkins: [{ date, medidas: { braco, …, dobra } }],
+ *   objetivo: { pesoInicial, pesoAlvo, ganhoMin, ganhoIdeal, ganhoMax },
+ * }
+ * Peso: média dos 7 primeiros dias contra a dos 7 últimos (só com 14 dias ou mais dá ritmo).
+ */
+function resumoPlano(dados) {
+  const { ini, fim } = dados;
+  const pesos = dados.pesos || {};
+  const kcal = dados.kcal || {};
+  const gasto = dados.gasto || {};
+  const macros = dados.macros || {};
+  const obj = dados.objetivo || {};
+  const metaKcal = dados.metaKcal || (() => null);
+  const nDias = Math.max(0, diasEntre(ini, fim) + 1);
+  const dias = Array.from({ length: nDias }, (_, i) => somarDias(ini, i));
+  const nPlanejados = dados.fimPlanejado ? diasEntre(ini, dados.fimPlanejado) + 1 : nDias;
+
+  const mediaEm = (lista) => media(lista.map((d) => numOuNulo(pesos[d])).filter((x) => x !== null));
+  const pesoIni = mediaEm(dias.slice(0, 7));
+  const pesoFim = mediaEm(dias.slice(-7));
+  const variacao = pesoIni !== null && pesoFim !== null && nDias >= 8 ? pesoFim - pesoIni : null;
+  const ritmo = variacao !== null && nDias >= 14 ? variacao / ((nDias - 7) / 7) : null;
+  let ritmoStatus = null;
+  if (ritmo !== null && obj.ganhoMin !== undefined && obj.ganhoMax !== undefined) {
+    ritmoStatus = q(ritmo) < q(obj.ganhoMin) ? 'abaixo' : (q(ritmo) > q(obj.ganhoMax) ? 'rapido' : 'no_ritmo');
+  }
+  const pesoAtual = pesoFim;
+  const alvo = numOuNulo(obj.pesoAlvo);
+  const faltaAlvo = alvo !== null && pesoAtual !== null ? alvo - pesoAtual : null;
+
+  const comKcal = dias.filter((d) => numOuNulo(kcal[d]) !== null);
+  const mediaKcal = media(comKcal.map((d) => kcal[d]));
+  const mediaMeta = media(dias.map((d) => numOuNulo(metaKcal(d))).filter((x) => x !== null));
+  const diasNaMeta = comKcal.filter((d) => varianteDoDia(kcal[d], metaKcal(d)) === 'na_meta').length;
+  const comGasto = dias.filter((d) => numOuNulo(gasto[d]) !== null);
+  const saldos = dias.map((d) => saldoDia(numOuNulo(kcal[d]), numOuNulo(gasto[d]))).filter((x) => x !== null);
+
+  const comMacros = dias.filter((d) => macros[d]);
+  const mediaMacro = (k) => media(comMacros.map((d) => macros[d][k] || 0));
+  const metaP = dados.metas && dados.metas.protein ? numOuNulo(dados.metas.protein.target_g) : null;
+  const diasProteina = metaP === null ? null : comMacros.filter((d) => (macros[d].p || 0) >= metaP).length;
+
+  // Medidas: primeiro e último check-in dentro do período.
+  const cks = (dados.checkins || []).filter((c) => c.date >= ini && c.date <= fim).sort((a, b) => a.date.localeCompare(b.date));
+  let medidas = null;
+  if (cks.length) {
+    const a = cks[0].medidas || {};
+    const b = cks[cks.length - 1].medidas || {};
+    medidas = { checkins: cks.length, de: cks[0].date, ate: cks[cks.length - 1].date, inicio: {}, fim: {}, delta: {} };
+    MEDIDAS.forEach((k) => {
+      const x = numOuNulo(a[k]);
+      const y = numOuNulo(b[k]);
+      medidas.inicio[k] = x;
+      medidas.fim[k] = y;
+      medidas.delta[k] = cks.length > 1 && x !== null && y !== null ? y - x : null;
+    });
+  }
+
+  // Semanas do plano (contadas do início dele).
+  const semanasPlano = [];
+  for (let k = 0; k * 7 < nDias; k++) {
+    const sd = dias.slice(k * 7, k * 7 + 7);
+    const ks = sd.map((d) => numOuNulo(kcal[d])).filter((x) => x !== null);
+    semanasPlano.push({ n: k + 1, inicio: sd[0], fim: sd[sd.length - 1], dias: sd.length, media: mediaEm(sd), mediaKcal: media(ks), diasKcal: ks.length });
+  }
+
+  return {
+    dias: nDias,
+    diasPlanejados: nPlanejados,
+    pesoIni, pesoFim, variacao, ritmo, ritmoStatus,
+    pesoInicialPlano: numOuNulo(obj.pesoInicial),
+    alvo, faltaAlvo, alcancouAlvo: faltaAlvo !== null && q(faltaAlvo) <= 0,
+    pesagens: dias.filter((d) => numOuNulo(pesos[d]) !== null).length,
+    diasKcal: comKcal.length,
+    mediaKcal, mediaMeta, diasNaMeta,
+    mediaGasto: media(comGasto.map((d) => gasto[d])),
+    saldoMedio: media(saldos),
+    macros: comMacros.length ? { p: mediaMacro('p'), c: mediaMacro('c'), g: mediaMacro('g') } : null,
+    diasProteina,
+    medidas,
+    semanas: semanasPlano,
+  };
+}
+
 const REGRAS = {
   FUSO, diaNum, isoDeNum, somarDias, diasEntre, diaDaSemana, agoraSP, hojeSP, horaSP, minutos,
   semana, inicioDaSemana, fimDaSemana, ehDiaDeCheckin,
@@ -426,7 +521,7 @@ const REGRAS = {
   mediaPeso7, pesoAnterior, projecaoAlvo,
   macrosDoItem, somarItens, saldoDia, faixaSaldo, kcalDosMacros, statusMacro,
   conferirRotulo, paraCem, carboParaFechar, metaVigente,
-  varianteDoDia, macroQueMaisPesou, diasSeguidos,
+  varianteDoDia, macroQueMaisPesou, diasSeguidos, resumoPlano,
 };
 
 if (typeof window !== 'undefined') window.REGRAS = REGRAS;

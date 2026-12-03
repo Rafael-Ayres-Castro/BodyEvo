@@ -1,7 +1,14 @@
 -- =====================================================================
--- BodyEvo — dietas (metas, refeições e alimentos de cada dieta) e a dieta de cada dia
+-- BodyEvo — planos (tabela diets): período, objetivo, metas, refeições e alimentos
 -- Rode no Supabase: SQL Editor › New query › cole este arquivo › Run.
--- Pode rodar de novo sem quebrar nada.
+-- Pode rodar de novo sem quebrar nada (e precisa rodar de novo quando ganha colunas).
+--
+-- Um plano vale de started_on a ends_on; só um por dia (o app não deixa os períodos se
+-- cruzarem). Sem datas, é rascunho. closed_at: quando o resultado foi aberto depois do fim.
+-- goals (jsonb) é o objetivo do plano, com os nomes das colunas de settings:
+--   { "start_weight_kg": 74, "target_weight_kg": 80, "gain_min_kg": 0.1, "gain_ideal_kg": 0.25,
+--     "gain_max_kg": 0.4, "skinfold_limit_mm": 1, "kcal_adjust": 175,
+--     "surplus_band_min": 200, "surplus_band_max": 300 }
 --
 -- Uma linha por dieta. As refeições ficam em meals (jsonb):
 --   [{ "meal_type_id": "<uuid>", "items": [{ "id": "<uuid>", "food_id": "<uuid>",
@@ -11,9 +18,8 @@
 -- linhas quando você confirma uma refeição.
 -- Cada dieta tem a própria meta de calorias (kcal) e metas de macros (macros, jsonb:
 --   { "protein": { "target_g": 166, "rule": "min", "low_g": null, "high_g": null }, ... }).
--- diet_days guarda as trocas: a dieta de um dia é a da última troca até ele (diet_id null =
--- sem dieta). Peso, medidas e estatísticas não dependem da dieta.
--- active/started_on são da primeira versão (o app converte para diet_days).
+-- diet_days e active são das versões anteriores (trocas de dieta por dia): o app converte
+-- as trocas em períodos dos planos e não usa mais diet_days.
 -- Enquanto esta tabela não existir, o app guarda as dietas só no aparelho e
 -- as envia sozinho quando ela aparecer.
 -- =====================================================================
@@ -32,6 +38,9 @@ create table if not exists public.diets (
 );
 alter table public.diets add column if not exists kcal int;
 alter table public.diets add column if not exists macros jsonb;
+alter table public.diets add column if not exists ends_on date;
+alter table public.diets add column if not exists goals jsonb;
+alter table public.diets add column if not exists closed_at timestamptz;
 
 create table if not exists public.diet_days (
   id uuid primary key default gen_random_uuid(),

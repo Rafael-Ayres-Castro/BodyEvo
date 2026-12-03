@@ -296,3 +296,59 @@ test('busca ignora acentos e maiúsculas', () => {
   assert.equal(R.normalizar('Feijão Carioca'), 'feijao carioca');
   assert.ok(R.normalizar('Brócolis cozido').includes(R.normalizar('BROCOLIS')));
 });
+
+test('resultado do plano: peso, ritmo, calorias, proteína e medidas', () => {
+  const ini = '2026-12-01';
+  const pesos = {};
+  const kcal = {};
+  const macros = {};
+  const gasto = {};
+  // 28 dias: +0,05 kg por dia (0,35 kg/sem); calorias em 3 dos 4 dias na meta.
+  for (let i = 0; i < 28; i++) {
+    const d = R.somarDias(ini, i);
+    pesos[d] = 74 + 0.05 * i;
+    kcal[d] = i % 4 === 3 ? 2500 : 3000;
+    gasto[d] = 2700;
+    macros[d] = { p: i % 2 ? 170 : 150, c: 400, g: 80 };
+  }
+  const r = R.resumoPlano({
+    ini, fim: R.somarDias(ini, 27), fimPlanejado: R.somarDias(ini, 83),
+    pesos, kcal, gasto, macros, metaKcal: () => 3000,
+    metas: { protein: { target_g: 166 } },
+    checkins: [
+      { date: '2026-12-01', medidas: { braco: 35, dobra: 14 } },
+      { date: '2026-12-22', medidas: { braco: 35.8, dobra: 14.6 } },
+      { date: '2027-01-05', medidas: { braco: 40, dobra: 20 } },   // fora do período
+    ],
+    objetivo: { pesoInicial: 74, pesoAlvo: 80, ganhoMin: 0.1, ganhoIdeal: 0.25, ganhoMax: 0.4 },
+  });
+  assert.equal(r.dias, 28);
+  assert.equal(r.diasPlanejados, 84);
+  perto(r.pesoIni, 74.15);
+  perto(r.pesoFim, 75.2);
+  perto(r.variacao, 1.05);
+  perto(r.ritmo, 0.35);            // 1,05 kg em 21 dias entre os centros das médias
+  assert.equal(r.ritmoStatus, 'no_ritmo');
+  perto(r.faltaAlvo, 4.8);
+  assert.equal(r.alcancouAlvo, false);
+  assert.equal(r.pesagens, 28);
+  assert.equal(r.diasKcal, 28);
+  assert.equal(r.diasNaMeta, 21);
+  perto(r.mediaKcal, 2875);
+  perto(r.saldoMedio, 175);
+  assert.equal(r.diasProteina, 14);
+  assert.equal(r.medidas.checkins, 2);
+  perto(r.medidas.delta.braco, 0.8);
+  perto(r.medidas.delta.dobra, 0.6);
+  assert.equal(r.semanas.length, 4);
+  perto(r.semanas[0].media, 74.15);
+});
+
+test('resultado do plano curto: sem ritmo antes de 14 dias', () => {
+  const r = R.resumoPlano({ ini: '2026-12-01', fim: '2026-12-05', pesos: { '2026-12-01': 74 }, objetivo: {} });
+  assert.equal(r.dias, 5);
+  assert.equal(r.variacao, null);
+  assert.equal(r.ritmo, null);
+  assert.equal(r.medidas, null);
+  assert.equal(r.macros, null);
+});
