@@ -745,6 +745,7 @@ const P = {
   codigo: '<path d="M4 7V5h3M17 5h3v2M20 17v2h-3M7 19H4v-2M8 8v8M11 8v8M14 8v8M17 8v8"/>',
   prato: '<circle cx="12" cy="13" r="7.5"/><circle cx="12" cy="13" r="3.5"/><path d="M12 3v2"/>',
   lista: '<path d="M9 6h11M9 12h11M9 18h11"/><path d="m3.5 6 1.2 1.2L7 5M3.5 12l1.2 1.2L7 11M3.5 18l1.2 1.2L7 17"/>',
+  trocar: '<path d="m8 9.5 4-4 4 4M8 14.5l4 4 4-4"/>',
   copiar: '<rect x="8" y="8" width="12" height="12" rx="3"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/>',
 };
 const PONTOS = '<svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5.5" cy="12" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="18.5" cy="12" r="1.8"/></svg>';
@@ -1498,25 +1499,92 @@ function renderHoje() {
 }
 
 /**
- * Seletor de dieta no topo do Hoje. Cada dieta traz calorias, macros, refeições e alimentos
- * previstos; peso, medidas e estatísticas não mudam. Trocar vale do dia mostrado em diante.
+ * Botão de dieta no topo do Hoje. Tocar abre um menu com todas as dietas. Cada uma traz
+ * calorias, macros, refeições e alimentos previstos; peso, medidas e estatísticas não mudam.
  */
 function seletorDietaHTML(data, atual) {
-  const lista = [...cache.diets].sort((a, b) => (a.sort - b.sort) || a.name.localeCompare(b.name, 'pt-BR'));
-  if (!lista.length) {
+  if (!cache.diets.length) {
     return `<button type="button" class="seletor-vazio press" data-acao="dieta-nova">
       <span class="icone-32 icone-violeta">${ic(P.prato, 18)}</span>
       <span class="cl-texto"><span class="dp-titulo">Criar uma dieta</span><span class="cl-sub">Bulking, cutting… cada uma com metas e refeições</span></span>
       ${ic(P.mais, 18, 2.4)}</button>`;
   }
-  const chips = lista.map((d) => `<button type="button" class="sd-chip press" data-acao="dieta-escolher" data-id="${d.id}" aria-pressed="${!!atual && atual.id === d.id}">${esc(d.name)}</button>`).join('');
-  return `<div class="seletor-dieta">
-    <div class="sd-trilho" role="group" aria-label="Dieta ${data === R.hojeSP() ? 'de hoje' : 'deste dia'}">
-      ${chips}
-      <button type="button" class="sd-chip sd-nova press" data-acao="dieta-nova" aria-label="Nova dieta">${ic(P.mais, 16, 2.6)}</button>
-    </div>
-    ${atual ? `<button type="button" class="sd-editar press hit" data-acao="abrir-dieta" data-id="${atual.id}" aria-label="Editar a dieta ${esc(atual.name)}">${ic(P.lista, 18, 2)}</button>` : ''}
-  </div>`;
+  const nome = atual ? esc(atual.name) : 'Sem dieta';
+  return `<button type="button" class="dieta-botao press hit" data-acao="seletor-abrir" aria-haspopup="menu" aria-expanded="false"
+      aria-label="Dieta ${data === R.hojeSP() ? 'de hoje' : 'deste dia'}: ${nome}. Tocar para trocar.">
+    <span class="db-icone">${ic(P.prato, 16, 2)}</span><span class="db-nome">${nome}</span><span class="db-seta">${ic(P.trocar, 14, 2.4)}</span></button>`;
+}
+
+/* ---------- Menu de dietas ----------
+   Menu ancorado no botão, como os do iOS: nasce dele, some pelo mesmo caminho e fecha ao tocar
+   fora. A troca vale do dia mostrado em diante. */
+
+let menuTimer = null;
+
+function abrirSeletorDieta(botao) {
+  const raiz = $('#menu-dieta');
+  const painel = $('#menu-dieta-painel');
+  const data = estado.data;
+  const atual = dietaDoDia(data);
+  const lista = [...cache.diets].sort((a, b) => (a.sort - b.sort) || a.name.localeCompare(b.name, 'pt-BR'));
+  const itens = lista.map((d) => {
+    const m = metasDe(d);
+    const g = (k) => (m[k] ? fmt.int(num(m[k].target_g)) : '–');
+    return `<button type="button" class="menu-item" role="menuitemradio" aria-checked="${!!atual && atual.id === d.id}" data-acao="dieta-escolher" data-id="${d.id}">
+      <span class="menu-check" aria-hidden="true">${ic(P.check, 18, 2.8)}</span>
+      <span class="menu-texto"><span class="menu-nome">${esc(d.name)}</span>
+        <span class="menu-sub num">${fmt.int(metaDaDieta(d))} kcal · P ${g('protein')} · C ${g('carb')} · G ${g('fat')}</span></span></button>`;
+  }).join('');
+  painel.innerHTML = `
+    <p class="menu-titulo" role="presentation">Dieta a partir de ${data === R.hojeSP() ? 'hoje' : diaMes(data)}</p>
+    <div class="menu-lista" role="none">${itens}</div>
+    <div class="menu-acoes" role="none">
+      ${atual ? `<button type="button" class="menu-item" role="menuitem" data-acao="menu-editar-dieta" data-id="${atual.id}"><span class="menu-texto"><span class="menu-nome">Editar ${esc(atual.name)}</span></span>${ic(P.lista, 18, 2)}</button>` : ''}
+      <button type="button" class="menu-item" role="menuitem" data-acao="menu-nova-dieta"><span class="menu-texto"><span class="menu-nome">Nova dieta</span></span>${ic(P.mais, 18, 2.2)}</button>
+    </div>`;
+
+  clearTimeout(menuTimer);
+  raiz.hidden = false;
+  // Abre para baixo do botão; sem espaço, para cima. A origem da escala fica no botão.
+  const r = botao.getBoundingClientRect();
+  painel.style.maxHeight = '';
+  const abaixo = innerHeight - r.bottom - 24;
+  const acima = r.top - 24;
+  const sobe = painel.offsetHeight > abaixo && acima > abaixo;
+  const esq = Math.max(12, Math.min(r.left, innerWidth - painel.offsetWidth - 12));
+  painel.style.left = `${esq}px`;
+  painel.style.top = sobe ? 'auto' : `${r.bottom + 8}px`;
+  painel.style.bottom = sobe ? `${innerHeight - r.top + 8}px` : 'auto';
+  painel.style.maxHeight = `${Math.max(180, sobe ? acima : abaixo)}px`;
+  painel.style.transformOrigin = `${r.left + 28 - esq}px ${sobe ? '100%' : '0'}`;
+  painel.getBoundingClientRect();   // parte do estado fechado
+  raiz.classList.add('is-aberto');
+  botao.setAttribute('aria-expanded', 'true');
+  $('#palco').inert = true;
+  const foco = $('[aria-checked="true"]', painel) || $('.menu-item', painel);
+  if (foco) foco.focus({ preventScroll: true });
+  vibrar(5);
+}
+
+const seletorAberto = () => $('#menu-dieta').classList.contains('is-aberto');
+
+function fecharSeletorDieta({ focar = true } = {}) {
+  if (!seletorAberto()) return;
+  const raiz = $('#menu-dieta');
+  raiz.classList.remove('is-aberto');
+  $('#palco').inert = !!sheetAtual;
+  const b = $('#hoje .dieta-botao');
+  if (b) { b.setAttribute('aria-expanded', 'false'); if (focar) b.focus({ preventScroll: true }); }
+  clearTimeout(menuTimer);
+  menuTimer = setTimeout(() => { if (!seletorAberto()) raiz.hidden = true; }, 220);
+}
+
+/** Setas sobem e descem pelos itens do menu. */
+function moverNoSeletor(passo) {
+  const itens = $$('#menu-dieta-painel .menu-item');
+  const i = itens.indexOf(document.activeElement);
+  const alvo = itens[(i + passo + itens.length) % itens.length];
+  if (alvo) alvo.focus();
 }
 
 /** Horário real da refeição: o do primeiro item salvo (null se ainda não comeu). */
@@ -4650,7 +4718,7 @@ function renderDieta() {
       <div class="macro-blocos num">${blocoMacro('protein', 'Proteína', 'prot')}${blocoMacro('carb', 'Carbo', 'carb')}${blocoMacro('fat', 'Gordura', 'gord')}</div>
       ${ehHoje
         ? `<div class="dieta-em-uso"><span class="chip chip-26 chip-icone c-ok">${ic(P.check, 13, 2.8)}Hoje</span>
-            <span class="li-sub">Troque no topo do Hoje.</span></div>`
+            <span class="li-sub">Troque pelo botão no topo do Hoje.</span></div>`
         : `<button type="button" class="btn-principal press" data-acao="dieta-usar">${ic(P.check, 20, 2.4)}Usar a partir de hoje</button>`}
     </section>
     <h2 class="titulo-grupo">Metas desta dieta</h2>
@@ -4885,6 +4953,7 @@ function trocarAba(aba) {
 
 window.addEventListener('popstate', (e) => {
   if (leitor) fecharLeitor(null);
+  fecharSeletorDieta({ focar: false });
   const s = e.state || estadoDoHash(location.hash) || { tela: 'hoje' };
   if (sheetAtual && !s.sheet) fecharSheetAgora();
   if (!$('#resumo').hidden && !s.popup) fecharResumoAgora();
@@ -5002,6 +5071,7 @@ function ajustarAoTeclado() {
 /* ---------- Pop-up do resumo ---------- */
 
 function abrirResumo(data) {
+  fecharSeletorDieta({ focar: false });
   if (!cache.settings) return;
   if (sheetAtual) fecharSheetAgora();
   estado.resumoData = data || (estado.tela === 'hoje' ? estado.data : R.hojeSP());
@@ -5231,17 +5301,22 @@ const ACOES = {
     aviso('Dieta duplicada. Esta é a cópia.');
   },
   'dieta-usar': () => { const d = dietaPorId(estado.dieta.id); if (d) usarDieta(d); },
+  'seletor-abrir': (el) => abrirSeletorDieta(el),
+  'seletor-fechar': () => fecharSeletorDieta(),
+  'menu-editar-dieta': (el) => { fecharSeletorDieta({ focar: false }); irPara('dieta', { id: el.dataset.id }); },
+  'menu-nova-dieta': () => { fecharSeletorDieta({ focar: false }); novaDieta(); },
   'dieta-escolher': (el) => {
     const data = estado.data;
     const atual = dietaDoDia(data);
-    if (atual && atual.id === el.dataset.id) { irPara('dieta', { id: atual.id }); return; }   // tocar na escolhida abre
     const d = dietaPorId(el.dataset.id);
-    if (!d) return;
+    if (!d || (atual && atual.id === d.id)) { fecharSeletorDieta(); return; }
+    // A marca muda antes de o menu sair: a escolha fica visível.
+    $$('#menu-dieta-painel [role="menuitemradio"]').forEach((x) => x.setAttribute('aria-checked', String(x === el)));
     const desfazer = selecionarDieta(data, d.id);
     vibrar(10);
     renderHoje();
-    const quando = data === R.hojeSP() ? 'hoje' : diaMes(data);
-    aviso(`${d.name} a partir de ${quando}`, { acao: 'Desfazer', fn: () => { desfazer(); renderTelaAtual(); } });
+    fecharSeletorDieta();
+    aviso(`${d.name} a partir de ${data === R.hojeSP() ? 'hoje' : diaMes(data)}`, { acao: 'Desfazer', fn: () => { desfazer(); renderTelaAtual(); } });
   },
   'dieta-kcal': () => {
     const d = dietaPorId(estado.dieta.id);
@@ -5454,9 +5529,11 @@ function ligarEventos() {
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') {
       if (leitor) fecharLeitor(null);
+      else if (seletorAberto()) fecharSeletorDieta();
       else if (!$('#resumo').hidden) fecharResumo();
       else if (sheetAtual) fecharSheet();
     }
+    if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && seletorAberto()) { e.preventDefault(); moverNoSeletor(e.key === 'ArrowDown' ? 1 : -1); }
     // Enter num campo do sheet de adicionar confirma.
     if (e.key === 'Enter' && e.target.id === 'add-gramas') { e.preventDefault(); confirmarAdd(); }
     // Item da refeição pelo teclado: Enter ou espaço abre o editor (no toque, segurar).
@@ -5476,6 +5553,9 @@ function ligarEventos() {
     visualViewport.addEventListener('resize', ajustarAoTeclado);
     visualViewport.addEventListener('scroll', ajustarAoTeclado);
   }
+
+  // Girar o aparelho ou redimensionar solta o menu do botão: fecha.
+  window.addEventListener('resize', () => fecharSeletorDieta({ focar: false }));
 
   // Conexão: reenvia a fila quando volta e quando o app volta para a frente.
   window.addEventListener('online', () => sincronizar({ forcar: true }));

@@ -144,6 +144,11 @@
   --sombra-sheet: 0 -12px 40px rgba(0, 0, 0, 0.18);
   --sombra-painel: 0 -8px 30px rgba(40, 24, 90, 0.12);
   --sombra-popup: 0 30px 80px rgba(13, 10, 20, 0.35);
+  --vidro-menu: rgba(252, 251, 254, 0.93);
+  --menu-veu: rgba(13, 10, 20, 0.14);
+  --menu-linha: rgba(23, 20, 31, 0.1);
+  --menu-toque: rgba(23, 20, 31, 0.07);
+  --sombra-menu: 0 22px 60px rgba(30, 16, 70, 0.22), 0 2px 8px rgba(30, 16, 70, 0.08);
   --anel-foco: 0 0 0 2px var(--violeta);
   --anel-item: inset 0 0 0 2px var(--violeta);
 
@@ -1366,24 +1371,54 @@ body.com-sheet #palco { transform: translateY(12px) scale(0.92); border-radius: 
 .ltv-ok span { background: var(--violeta-fundo); color: var(--violeta-forte); }
 .ltv-cartao.entrou { animation: entrou 260ms var(--ease-out) backwards; }
 
-/* Hoje: seletor de dieta logo abaixo do título. Rola de lado quando há muitas. */
-.seletor-dieta { display: flex; align-items: center; gap: 8px; margin: -2px 0 2px; }
-.sd-trilho {
-  flex: 1; min-width: 0; display: flex; gap: 8px; overflow-x: auto; scrollbar-width: none;
-  padding: 2px; margin: -2px; scroll-snap-type: x proximity;
+/* Hoje: botão da dieta logo abaixo do título e o menu que nasce dele */
+.dieta-botao {
+  align-self: flex-start; max-width: 100%; height: 40px; margin: -4px 0 2px; padding: 0 12px 0 6px; border-radius: 20px;
+  display: inline-flex; align-items: center; gap: 8px; background: var(--cartao-vidro-3); box-shadow: var(--sombra-leve);
 }
-.sd-trilho::-webkit-scrollbar { display: none; }
-.sd-chip {
-  flex: none; height: 38px; padding: 0 16px; border-radius: 19px; scroll-snap-align: start;
-  background: var(--cartao-vidro-2); color: var(--texto-4); font-size: 14px; font-weight: 700; white-space: nowrap;
-  box-shadow: var(--sombra-leve);
+.db-icone { width: 28px; height: 28px; flex: none; border-radius: 14px; display: flex; align-items: center; justify-content: center; background: var(--violeta-fundo); color: var(--violeta-icone); }
+.db-nome { min-width: 0; font-size: 15px; font-weight: 750; letter-spacing: -0.01em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.db-seta { flex: none; display: flex; color: var(--texto-2); }
+
+#menu-dieta { position: fixed; inset: 0; z-index: 25; }
+#menu-dieta:not(.is-aberto) { pointer-events: none; }
+.menu-fundo { position: absolute; inset: 0; background: var(--menu-veu); opacity: 0; transition: opacity 180ms var(--ease-out); }
+.menu-painel {
+  position: absolute; width: min(290px, calc(100vw - 24px)); display: flex; flex-direction: column; overflow: hidden;
+  padding: 6px; border-radius: var(--r-24); border: 1px solid var(--vidro-borda);
+  background: var(--vidro-menu); -webkit-backdrop-filter: blur(30px) saturate(180%); backdrop-filter: blur(30px) saturate(180%);
+  box-shadow: var(--sombra-menu);
+  /* sai mais rápido do que entra, pelo mesmo caminho */
+  opacity: 0; transform: scale(0.9);
+  transition: transform 180ms var(--ease-out), opacity 150ms var(--ease-out);
 }
-.sd-chip[aria-pressed="true"] { background: var(--texto); color: var(--branco); }
-.sd-nova { width: 38px; padding: 0; display: inline-flex; align-items: center; justify-content: center; color: var(--violeta-forte); }
-.sd-editar {
-  width: 38px; height: 38px; flex: none; border-radius: 19px; display: flex; align-items: center; justify-content: center;
-  background: var(--violeta-fundo); color: var(--violeta-forte);
+#menu-dieta.is-aberto .menu-fundo { opacity: 1; }
+#menu-dieta.is-aberto .menu-painel { opacity: 1; transform: none; transition: transform 280ms var(--ease-drawer), opacity 160ms var(--ease-out); }
+.menu-titulo { flex: none; margin: 0; padding: 8px 12px 6px 40px; font-size: 12px; font-weight: 700; letter-spacing: 0.01em; color: var(--texto-2); }
+.menu-lista { min-height: 0; overflow-y: auto; overscroll-behavior: contain; display: flex; flex-direction: column; }
+.menu-acoes { flex: none; margin-top: 6px; padding-top: 6px; border-top: 1px solid var(--menu-linha); }
+.menu-item {
+  width: 100%; flex: none; min-height: 48px; padding: 7px 12px; display: flex; align-items: center; gap: 10px; text-align: left;
+  border-radius: var(--r-16);
 }
+.menu-item:active { background: var(--menu-toque); }
+.menu-item:focus { outline: none; }
+.menu-item:focus-visible { background: var(--menu-toque); }
+.menu-check { width: 18px; flex: none; display: flex; color: var(--violeta); visibility: hidden; }
+.menu-item[aria-checked="true"] .menu-check { visibility: visible; }
+.menu-texto { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.menu-nome { font-size: 16px; font-weight: 650; letter-spacing: -0.01em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.menu-item[aria-checked="true"] .menu-nome { font-weight: 750; }
+.menu-sub { font-size: 12px; font-weight: 600; color: var(--texto-3); letter-spacing: 0.01em; white-space: nowrap; }
+.menu-acoes .menu-item { padding-left: 40px; }
+.menu-acoes .menu-item svg { flex: none; color: var(--texto-4); }
+@media (hover: hover) and (pointer: fine) { .menu-item:hover { background: var(--menu-toque); } }
+@media (prefers-reduced-motion: reduce) {
+  .menu-painel, #menu-dieta.is-aberto .menu-painel { transform: none; transition: opacity 160ms ease; }
+}
+@media (prefers-reduced-transparency: reduce) { .menu-painel { background: var(--cartao); -webkit-backdrop-filter: none; backdrop-filter: none; } }
+@media (prefers-contrast: more) { .menu-painel { background: var(--cartao); -webkit-backdrop-filter: none; backdrop-filter: none; outline: 1px solid var(--texto); } }
+
 .seletor-vazio {
   display: flex; align-items: center; gap: 10px; width: 100%; padding: 10px 14px 10px 10px; text-align: left;
   border-radius: var(--r-18); background: var(--cartao-vidro-3); color: var(--violeta-forte);
