@@ -1607,7 +1607,45 @@ const LT_TRILHO_Y = 40;           // trilho acima do eixo de horas
 const LT_FOLGA = 56;              // espaço da ligação entre o trilho e os cartões
 const LT_CARTAO = 140;            // largura do cartão de cada refeição
 const LT_VAO = 8;                 // espaço mínimo entre cartões
-const lt = { programado: false, timer: 0 };
+const LT_INTERVALO_MIN = 64;      // largura mínima (px) para o intervalo caber no trilho
+// alvos: centro (px na faixa) de cada cartão, para os botões de refeição anterior/próxima
+const lt = { programado: false, timer: 0, alvos: [] };
+
+/** Duração em minutos → '45min', '3h', '3h10', '1d 4h'. */
+function duracaoCurta(min) {
+  min = Math.max(0, Math.round(min));
+  if (min < 60) return `${min}min`;
+  const h = Math.floor(min / 60), m = min % 60;
+  if (h >= 24) return `${Math.floor(h / 24)}d${h % 24 ? ` ${h % 24}h` : ''}`;
+  return m ? `${h}h${String(m).padStart(2, '0')}` : `${h}h`;
+}
+
+/** Duração por extenso para leitores de tela. */
+function duracaoLonga(min) {
+  min = Math.max(0, Math.round(min));
+  const h = Math.floor(min / 60), m = min % 60;
+  const ph = h ? `${h} ${h === 1 ? 'hora' : 'horas'}` : '';
+  const pm = m ? `${m} ${m === 1 ? 'minuto' : 'minutos'}` : '';
+  return [ph, pm].filter(Boolean).join(' e ') || '0 minutos';
+}
+
+/** Minutos desde a última refeição registrada até agora (procura nos dias anteriores). null se nenhuma. */
+function minutosDesdeUltima(hoje) {
+  const agora = R.minutos(R.horaSP());
+  for (let k = 0; k <= LT_DIAS; k++) {
+    const d = R.somarDias(hoje, -k);
+    let ultima = null;
+    refeicoesDoDia(d).forEach((m) => {
+      const h = horaReal(itensDaRefeicao(d, m.id));
+      if (!h) return;
+      const mm = R.minutos(h);
+      if (k === 0 && mm > agora) return;      // horário marcado para depois de agora
+      if (ultima === null || mm > ultima) ultima = mm;
+    });
+    if (ultima !== null) return k * 24 * 60 + agora - ultima;
+  }
+  return null;
+}
 
 function ltDias(hoje) {
   let ini = R.somarDias(hoje, -LT_DIAS);
@@ -1623,7 +1661,7 @@ const ltX = (min) => (Math.max(LT_INICIO, Math.min(24 * 60, min)) - LT_INICIO) /
  * Um dia da linha do tempo: um cartão por refeição registrada, no horário real, com kcal e
  * macros. Tocar abre a refeição; segurar muda o horário ou apaga.
  */
-function ltDiaHTML(iso, hoje, sel) {
+function ltDiaHTML(iso, hoje, sel, idx = 0) {
   const ehHoje = iso === hoje;
   const pontos = refeicoesDoDia(iso).map((m) => {
     const itens = itensDaRefeicao(iso, m.id);
@@ -1641,6 +1679,7 @@ function ltDiaHTML(iso, hoje, sel) {
     const lim = i < esq.length - 1 ? esq[i + 1] - LT_CARTAO - LT_VAO : LT_DIA_PX - LT_CARTAO - 6;
     esq[i] = Math.min(esq[i], lim);
   }
+  esq.forEach((e) => lt.alvos.push(idx * LT_DIA_PX + e + LT_CARTAO / 2));
   const yTrilho = LT_ALTURA - LT_TRILHO_Y - 2;            // centro do trilho (4 px)
   const yCartao = LT_ALTURA - LT_TRILHO_Y - 4 - LT_FOLGA;  // base dos cartões
   const ligacoes = pontos.map((p, i) => {
@@ -1658,6 +1697,14 @@ function ltDiaHTML(iso, hoje, sel) {
       <button type="button" class="lt-cartao press" data-acao="abrir-refeicao" data-meal="${p.m.id}" data-data="${iso}" aria-label="${rotulo}">${corpo}</button></li>`;
   }).join('');
 
+  // Intervalos no trilho: quanto tempo passou entre uma refeição e a seguinte.
+  const intervalo = (x1, x2, min, cls, rot) => (x2 - x1 >= LT_INTERVALO_MIN
+    ? `<span class="lt-intervalo num${cls}" style="left:${((x1 + x2) / 2).toFixed(1)}px" aria-label="${rot}">${duracaoCurta(min)}</span>` : '');
+  let intervalos = pontos.slice(1).map((p, i) => {
+    const min = R.minutos(p.hora) - R.minutos(pontos[i].hora);
+    return intervalo(pontos[i].x, p.x, min, '', `${duracaoLonga(min)} entre ${esc(pontos[i].m.name)} e ${esc(p.m.name)}`);
+  }).join('');
+
   let horas = '';
   for (let h = LT_INICIO / 60; h <= 23; h++) horas += `<span class="lt-marca num" style="left:${ltX(h * 60)}px">${h}h</span>`;
   // "Agora": o trecho já passado preenche o trilho e uma etiqueta marca o ponto no eixo.
@@ -1666,7 +1713,15 @@ function ltDiaHTML(iso, hoje, sel) {
   if (ehHoje) {
     const x = ltX(R.minutos(R.horaSP()));
     agora = `<span class="lt-feito" style="transform:scaleX(${(x / LT_DIA_PX).toFixed(4)})"></span>`;
-    agoraEixo = `<span class="lt-agora num" style="left:${x.toFixed(1)}px">agora ${R.horaSP()}</span>`;
+    // Tempo desde a última refeição: no trilho, entre ela e o agora; sem espaço (ou se foi
+    // noutro dia), vai junto da etiqueta do agora.
+    const desde = minutosDesdeUltima(hoje);
+    const ant = pontos.filter((p) => p.x <= x + 0.5).pop();
+    const rot = desde === null ? '' : `${duracaoLonga(desde)} desde a última refeição`;
+    const noTrilho = desde !== null && ant ? intervalo(ant.x, x, desde, ' is-desde', rot) : '';
+    intervalos += noTrilho;
+    const extra = desde !== null && !noTrilho ? ` · ${duracaoCurta(desde)} sem comer` : '';
+    agoraEixo = `<span class="lt-agora num" style="left:${x.toFixed(1)}px"${rot ? ` aria-label="Agora, ${R.horaSP()}. ${rot}"` : ''}>agora ${R.horaSP()}${extra}</span>`;
   }
   const svg = `<svg class="lt-ligacoes" width="${LT_DIA_PX}" height="${LT_ALTURA}" viewBox="0 0 ${LT_DIA_PX} ${LT_ALTURA}" aria-hidden="true">${ligacoes}</svg>`;
   const tot = totaisDo(iso);
@@ -1683,6 +1738,7 @@ function ltDiaHTML(iso, hoje, sel) {
     ${svg}${vazio}
     <ol class="lt-itens">${cartoes}</ol>
     <div class="lt-trilho">${agora}</div>
+    ${intervalos}
     <div class="lt-eixo" aria-hidden="true">${horas}${agoraEixo}</div>
   </section>`;
 }
@@ -1704,9 +1760,13 @@ function montarLinhaDoTempo(el, rolagemAntes) {
   if (!slot) return;
   const hoje = R.hojeSP();
   const dias = ltDias(hoje);
+  lt.alvos = [];
+  const faixa = dias.map((d, i) => ltDiaHTML(d, hoje, estado.data, i)).join('');
   slot.outerHTML = `<section class="linha-tempo" aria-label="Linha do tempo das refeições. Role para os lados para ver outros dias.">
     <button type="button" class="lt-voltar press" data-acao="lt-agora" aria-label="Voltar para agora">${ic(P.relogio, 14, 2.3)}Agora</button>
-    <div class="lt-rolagem"><div class="lt-faixa" style="width:${dias.length * LT_DIA_PX}px">${dias.map((d) => ltDiaHTML(d, hoje, estado.data)).join('')}</div></div>
+    <button type="button" class="lt-pular press" data-acao="lt-pular" data-passo="-1" aria-label="Refeição anterior">${ic(P.voltar, 16, 2.4)}</button>
+    <button type="button" class="lt-pular is-dir press" data-acao="lt-pular" data-passo="1" aria-label="Próxima refeição">${ic(P.avancar, 16, 2.4)}</button>
+    <div class="lt-rolagem"><div class="lt-faixa" style="width:${dias.length * LT_DIA_PX}px">${faixa}</div></div>
   </section>`;
   const rol = $('.lt-rolagem', el);
   const largura = rol.clientWidth || Math.min(window.innerWidth, 480) - 32;
@@ -1726,6 +1786,8 @@ function montarLinhaDoTempo(el, rolagemAntes) {
   const mostrarVoltar = () => {
     const longe = estado.data !== hoje || Math.abs(rol.scrollLeft + rol.clientWidth / 2 - xAgora) > rol.clientWidth * 0.4;
     voltar.classList.toggle('is-visivel', longe);
+    // Setas laterais: só aparecem se houver refeição daquele lado.
+    $$('.lt-pular', el).forEach((b) => b.classList.toggle('is-visivel', ltAlvo(rol, Number(b.dataset.passo)) !== null));
   };
   mostrarVoltar();
   rol.addEventListener('scroll', () => {
@@ -1738,6 +1800,17 @@ function montarLinhaDoTempo(el, rolagemAntes) {
       if (dia && dia !== estado.data) { estado.data = dia; vibrar(5); renderHoje(); }
     }, 160);
   }, { passive: true });
+}
+
+/** Centro (px) do cartão de refeição mais próximo para o lado pedido (-1 esquerda, 1 direita). */
+function ltAlvo(rol, passo) {
+  const meio = rol.scrollLeft + rol.clientWidth / 2;
+  const max = rol.scrollWidth - rol.clientWidth;
+  // Um alvo que a rolagem não consegue centralizar (perto das pontas) conta como já alcançado.
+  const pos = (a) => Math.max(0, Math.min(max, a - rol.clientWidth / 2)) + rol.clientWidth / 2;
+  const lado = lt.alvos.filter((a) => (passo > 0 ? pos(a) > meio + 2 : pos(a) < meio - 2));
+  if (!lado.length) return null;
+  return passo > 0 ? Math.min(...lado) : Math.max(...lado);
 }
 
 /* ---------- Refeições do dia em linha do tempo vertical ----------
@@ -5161,6 +5234,17 @@ const ACOES = {
     if (!rol) return;
     lt.programado = true;
     rol.scrollTo({ left: Math.max(0, ltCentroDe(h, h, ltDias(h)) - rol.clientWidth / 2), behavior: semMovimento() ? 'auto' : 'smooth' });
+  },
+  'lt-pular': (el) => {
+    const rol = $('#hoje .lt-rolagem');
+    if (!rol) return;
+    const alvo = ltAlvo(rol, Number(el.dataset.passo));
+    if (alvo === null) return;
+    vibrar(5);
+    const left = Math.max(0, alvo - rol.clientWidth / 2);
+    // Perto: desliza; longe (outro dia): vai direto. O dia na tela acompanha ao parar.
+    const perto = Math.abs(left - rol.scrollLeft) < LT_DIA_PX / 2;
+    rol.scrollTo({ left, behavior: perto && !semMovimento() ? 'smooth' : 'auto' });
   },
   'dia-hoje': () => { const h = R.hojeSP(); if (estado.data !== h) mudarDia(R.diasEntre(estado.data, h)); },
   'abrir-checkin': (el) => irPara('checkin', { semana: Number(el.dataset.semana) || semanaAtual() }),
