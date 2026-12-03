@@ -53,6 +53,7 @@ const TABELAS = {
   push_subscriptions: { conflito: 'endpoint', soEnvio: true },
   // opcional: tabela criada depois (supabase/003_dietas.sql). Sem ela, fica só no aparelho.
   diets:              { conflito: 'id', opcional: true },
+  diet_days:          { conflito: 'user_id,date', opcional: true },   // troca de dieta: vale do dia em diante
 };
 
 /** A tabela ainda não existe no Supabase (PostgREST: PGRST205; Postgres: 42P01). */
@@ -252,7 +253,7 @@ const store = {
 function cacheVazio() {
   return {
     settings: null, kcal_targets: [], macro_goals: [], daily_logs: [],
-    foods: [], meal_types: [], meal_entries: [], weekly_checkins: [], diets: [],
+    foods: [], meal_types: [], meal_entries: [], weekly_checkins: [], diets: [], diet_days: [],
   };
 }
 
@@ -566,7 +567,7 @@ function criarSemente(uid) {
       label_basis: '100g', portion_g: null, unit_g: un, unit_label: unLabel,
       last_grams: ultima, use_count: uso, archived: false,
     })),
-    daily_logs: [], meal_entries: [], weekly_checkins: [], diets: [],
+    daily_logs: [], meal_entries: [], weekly_checkins: [], diets: [], diet_days: [],
   };
 }
 
@@ -835,14 +836,23 @@ const entradasDo = (data) => derivados().entradas.get(data) || [];
 const totaisDo = (data) => derivados().totais.get(data) || { kcal: 0, p: 0, c: 0, g: 0 };
 const semanaAtual = () => Math.max(1, R.semana(R.hojeSP(), cfg().inicio));
 
+/** Meta de calorias do dia: a da dieta daquele dia; sem dieta, o histórico de kcal_targets. */
 function metaKcalEm(iso) {
+  const d = dietaDoDia(iso);
+  if (d && num(d.kcal)) return num(d.kcal);
   const m = R.metaVigente(cache.kcal_targets, iso);
   if (m) return num(m.kcal);
   const ord = [...cache.kcal_targets].sort((a, b) => a.effective_from.localeCompare(b.effective_from));
   return ord.length ? num(ord[0].kcal) : 2900;
 }
 
-function metasMacro() {
+/** Metas de macros do dia: as da dieta daquele dia (ou as gerais, sem dieta). */
+function metasMacro(iso = R.hojeSP()) {
+  const d = dietaDoDia(iso);
+  return metasDe(d);
+}
+function metasDe(d) {
+  if (d && d.macros && d.macros.protein) return d.macros;
   const m = {};
   cache.macro_goals.forEach((g) => { m[g.macro] = g; });
   return m;
@@ -894,12 +904,14 @@ const minuscula = (s) => (s ? s.charAt(0).toLowerCase() + s.slice(1) : s);
 
 const OUTROS = 'outros';   // itens sem refeição (importados da planilha)
 
-/** Refeições do dia: as ativas e as desligadas que tiverem itens naquele dia. */
+/** Refeições do dia: as da dieta do dia (sem dieta, as ligadas) e as outras que tiverem itens naquele dia. */
 function refeicoesDoDia(data) {
   const itens = entradasDo(data);
   const comItens = new Set(itens.map((e) => e.meal_type_id || OUTROS));
+  const d = dietaDoDia(data);
+  const naDieta = d ? new Set(refeicoesNaDieta(d).map((m) => m.id)) : null;
   const lista = cache.meal_types
-    .filter((m) => m.active || comItens.has(m.id))
+    .filter((m) => (naDieta ? naDieta.has(m.id) : m.active) || comItens.has(m.id))
     .sort((a, b) => (a.sort - b.sort) || String(a.default_time).localeCompare(String(b.default_time)));
   if (comItens.has(OUTROS) || itens.some((e) => e.meal_type_id && !derivados().refeicoes.has(e.meal_type_id))) {
     lista.push({ id: OUTROS, name: 'Outros', default_time: null, active: false });
@@ -917,7 +929,7 @@ function itensDaRefeicao(data, mealId) {
 /** Refeição do horário atual: a última cujo horário já passou. */
 function refeicaoAgora(lista) {
   const agora = R.minutos(R.horaSP());
-  const comHora = lista.filter((m) => m.id !== OUTROS && m.default_time && m.active);
+  const comHora = lista.filter((m) => m.id !== OUTROS && m.default_time);
   let atual = comHora[0] || lista[0] || null;
   comHora.forEach((m) => { if (R.minutos(m.default_time) <= agora) atual = m; });
   return atual;
@@ -931,13 +943,50 @@ function nomeRefeicao(mealId) {
 
 /* ---------- Dietas ----------
    Uma dieta é um plano: por refeição, quais alimentos e quantos gramas (meals, jsonb).
-   Com uma dieta em uso, a refeição ainda vazia de um dia (a partir de started_on) aparece
-   "prevista" e abre com esses alimentos para confirmar. Só a confirmação grava em
+   A dieta de cada dia (diet_days) traz também a meta de calorias, as metas de macros e as
+   refeições do dia. A refeição ainda vazia aparece "prevista" e abre com esses alimentos para confirmar. Só a confirmação grava em
    meal_entries, com os valores por 100 g do alimento naquele momento. */
 
 const porHorario = (a, b) => String(a.default_time || '99').localeCompare(String(b.default_time || '99')) || (a.sort - b.sort);
 
-function dietaAtiva() { return cache.diets.find((d) => d.active) || null; }
+/**
+ * Dieta de um dia: a última troca (diet_days) até aquele dia. Trocar vale do dia em diante,
+ * até a próxima troca; os dias anteriores ficam com a dieta que tinham. diet_id null = sem dieta.
+ */
+function dietaDoDia(iso) {
+  let ult = null;
+  (cache.diet_days || []).forEach((x) => { if (x.date <= iso && (!ult || x.date > ult.date)) ult = x; });
+  if (ult) return ult.diet_id ? dietaPorId(ult.diet_id) : null;
+  // Dietas da versão anterior (active + started_on), antes de existir diet_days.
+  return cache.diets.find((d) => d.active && (!d.started_on || d.started_on <= iso)) || null;
+}
+function dietaAtiva() { return dietaDoDia(R.hojeSP()); }
+
+/** Troca a dieta a partir de um dia. Devolve a função que desfaz. */
+function selecionarDieta(data, dietaId) {
+  // Dieta da versão anterior (active/started_on): vira a primeira troca, para os dias dela não mudarem.
+  cache.diets.filter((x) => x.active).forEach((x) => {
+    if (x.started_on && x.started_on < data && !cache.diet_days.some((y) => y.date === x.started_on)) {
+      gravarLinha('diet_days', { id: novoId(), date: x.started_on, diet_id: x.id });
+    }
+    gravarLinha('diets', { ...x, active: false });
+  });
+  const ex = cache.diet_days.find((x) => x.date === data);
+  const antes = ex ? { ...ex } : null;
+  gravarLinha('diet_days', { id: ex ? ex.id : novoId(), date: data, diet_id: dietaId || null });
+  processarFila();
+  return () => {
+    if (antes) gravarLinha('diet_days', antes);
+    else { const x = cache.diet_days.find((y) => y.date === data); if (x) apagarLinha('diet_days', x.id); }
+    processarFila();
+  };
+}
+
+/** Refeições que fazem parte da dieta (com ou sem alimentos). */
+function refeicoesNaDieta(d) {
+  const ids = new Set((Array.isArray(d && d.meals) ? d.meals : []).map((m) => m.meal_type_id));
+  return [...cache.meal_types].filter((m) => ids.has(m.id)).sort(porHorario);
+}
 function dietaPorId(id) { return cache.diets.find((d) => d.id === id) || null; }
 
 /** Itens de uma refeição na dieta (lista crua: { id, food_id, food_name, grams }). */
@@ -957,18 +1006,15 @@ function itemDietaComValores(it) {
 }
 const itensDietaValores = (d, mealId) => itensDaDieta(d, mealId).map(itemDietaComValores).filter(Boolean);
 
-/** Refeições que a tela da dieta mostra: todas as cadastradas, na ordem do horário. */
-function refeicoesDaDieta() { return [...cache.meal_types].sort(porHorario); }
 
 function totaisDieta(d) {
-  return R.somarItens(refeicoesDaDieta().flatMap((m) => itensDietaValores(d, m.id)));
+  return R.somarItens(refeicoesNaDieta(d).flatMap((m) => itensDietaValores(d, m.id)));
 }
 
 /** Plano do dia para uma refeição: só com dieta em uso, no período dela e com a refeição ainda vazia. */
 function planoDaRefeicao(data, mealId) {
-  const d = dietaAtiva();
+  const d = dietaDoDia(data);
   if (!d || !mealId || mealId === OUTROS) return null;
-  if (d.started_on && data < d.started_on) return null;
   if (itensDaRefeicao(data, mealId).length) return null;
   const itens = itensDietaValores(d, mealId);
   return itens.length ? { dieta: d, itens } : null;
@@ -989,7 +1035,7 @@ function mudarItensDieta(dietaId, mealId, fn) {
   let r = meals.find((m) => m.meal_type_id === mealId);
   if (!r) { r = { meal_type_id: mealId, items: [] }; meals.push(r); }
   r.items = fn(r.items);
-  return salvarDieta(d, { meals: meals.filter((m) => m.items.length) });
+  return salvarDieta(d, { meals });
 }
 
 /** Último dia (até hoje) em que a refeição teve alimentos registrados. */
@@ -1281,7 +1327,7 @@ function entrar(user) {
 
 async function sair() {
   if (fila.length && !confirm(`Há ${fila.length} alteração(ões) ainda não enviadas. Se sair agora, elas se perdem. Sair mesmo assim?`)) return;
-  if (soLocal.diets && cache.diets.length && !confirm('Suas dietas estão só neste aparelho (falta rodar supabase/003_dietas.sql). Se sair agora, elas se perdem. Sair mesmo assim?')) return;
+  if ((soLocal.diets || soLocal.diet_days) && cache.diets.length && !confirm('Suas dietas estão só neste aparelho (falta rodar supabase/003_dietas.sql). Se sair agora, elas se perdem. Sair mesmo assim?')) return;
   await sairDaConta();
   cache = cacheVazio(); fila = []; usuario = null; soLocal = {};
   store.apagar(CHAVES.usuario); store.apagar(CHAVES.soLocal); gravarCache(); gravarFila();
@@ -1310,7 +1356,7 @@ function renderHoje() {
   const log = logDo(data);
   const tot = totaisDo(data);
   const meta = metaKcalEm(data);
-  const metas = metasMacro();
+  const metas = metasMacro(data);
   const gasto = log && num(log.kcal_burned) !== null ? num(log.kcal_burned) : null;
   const pct = meta ? Math.round((tot.kcal / meta) * 100) : 0;
   const falta = meta - tot.kcal;
@@ -1376,7 +1422,8 @@ function renderHoje() {
     : ehHoje ? `O resumo abre sozinho às ${cache.settings.summary_time}` : 'Ver o resumo do dia';
 
   const dica = textoParaFechar(tot, metas);
-  const titulo = w >= 1 ? `Semana ${w} do bulking` : `Começa em ${diaMes(c.inicio)}`;
+  const dietaHoje = dietaDoDia(data);
+  const titulo = w >= 1 ? (dietaHoje ? `Semana ${w}` : `Semana ${w} do bulking`) : `Começa em ${diaMes(c.inicio)}`;
 
   // A linha do tempo é refeita a cada render: guarda a rolagem para não pular.
   const rolagemAntes = $('.lt-rolagem', el) ? $('.lt-rolagem', el).scrollLeft : null;
@@ -1394,6 +1441,7 @@ function renderHoje() {
       <div class="linha-sobretitulo"><p class="sobretitulo">${dataLonga(data)}</p>${syncHTML()}</div>
       <h1 class="titulo">${titulo}</h1>
     </header>
+    ${seletorDietaHTML(data, dietaHoje)}
 
     <section class="cartao cartao-energia" id="energia" aria-labelledby="energia-h" aria-roledescription="carrossel de dias">
       <div class="energia-topo">
@@ -1425,7 +1473,6 @@ function renderHoje() {
 
     <div class="secao-titulo"><h2 class="h2-20">Refeições</h2>
       <button type="button" class="link hit" data-acao="ir" data-tela="alimentos">Meus alimentos</button></div>
-    ${pilulaDietaHTML(data)}
     <div class="lt-slot"></div>
     ${refeicoesVerticalHTML(data)}
     <button type="button" class="btn-fantasma press" data-acao="aba" data-aba="ajustes">${ic(P.mais, 18, 2)}Refeição extra ou editar refeições</button>
@@ -1450,16 +1497,26 @@ function renderHoje() {
   else if (antes && antes.anel !== null) animarValores(el, antes);
 }
 
-/** Dieta em uso, acima das refeições: nome, quantas faltam confirmar e o total previsto. */
-function pilulaDietaHTML(data) {
-  const d = dietaAtiva();
-  if (!d || (d.started_on && data < d.started_on)) return '';
-  const pendentes = refeicoesDoDia(data).filter((m) => planoDaRefeicao(data, m.id)).length;
-  const sub = pendentes ? `${pendentes} ${pendentes === 1 ? 'prevista' : 'previstas'} para confirmar` : 'Tudo confirmado';
-  return `<button type="button" class="dieta-pilula press" data-acao="abrir-dieta" data-id="${d.id}">
-    <span class="icone-32 icone-violeta">${ic(P.prato, 18)}</span>
-    <span class="cl-texto"><span class="dp-titulo">${esc(d.name)}</span><span class="cl-sub num">${sub}</span></span>
-    <span class="dp-kcal num">${fmt.int(totaisDieta(d).kcal)}<small> kcal</small></span>${ic(P.avancar, 16, 2.2, ' class="chevron"')}</button>`;
+/**
+ * Seletor de dieta no topo do Hoje. Cada dieta traz calorias, macros, refeições e alimentos
+ * previstos; peso, medidas e estatísticas não mudam. Trocar vale do dia mostrado em diante.
+ */
+function seletorDietaHTML(data, atual) {
+  const lista = [...cache.diets].sort((a, b) => (a.sort - b.sort) || a.name.localeCompare(b.name, 'pt-BR'));
+  if (!lista.length) {
+    return `<button type="button" class="seletor-vazio press" data-acao="dieta-nova">
+      <span class="icone-32 icone-violeta">${ic(P.prato, 18)}</span>
+      <span class="cl-texto"><span class="dp-titulo">Criar uma dieta</span><span class="cl-sub">Bulking, cutting… cada uma com metas e refeições</span></span>
+      ${ic(P.mais, 18, 2.4)}</button>`;
+  }
+  const chips = lista.map((d) => `<button type="button" class="sd-chip press" data-acao="dieta-escolher" data-id="${d.id}" aria-pressed="${!!atual && atual.id === d.id}">${esc(d.name)}</button>`).join('');
+  return `<div class="seletor-dieta">
+    <div class="sd-trilho" role="group" aria-label="Dieta ${data === R.hojeSP() ? 'de hoje' : 'deste dia'}">
+      ${chips}
+      <button type="button" class="sd-chip sd-nova press" data-acao="dieta-nova" aria-label="Nova dieta">${ic(P.mais, 16, 2.6)}</button>
+    </div>
+    ${atual ? `<button type="button" class="sd-editar press hit" data-acao="abrir-dieta" data-id="${atual.id}" aria-label="Editar a dieta ${esc(atual.name)}">${ic(P.lista, 18, 2)}</button>` : ''}
+  </div>`;
 }
 
 /** Horário real da refeição: o do primeiro item salvo (null se ainda não comeu). */
@@ -2004,7 +2061,7 @@ function abrirAdd({ mealId = null, data = null, foodId = null, dietaId = null } 
 function abrirAddDieta({ dietaId, mealId = null, foodId = null, editId = null, gramas = null }) {
   const d = dietaPorId(dietaId);
   if (!d) return;
-  const lista = refeicoesDaDieta();
+  const lista = refeicoesNaDieta(d);
   const meal = mealId && derivados().refeicoes.has(mealId) ? mealId : (lista[0] && lista[0].id);
   const f = foodId ? derivados().alimentos.get(foodId) : null;
   const g = gramas !== null ? paraCampo(gramas, 1) : (f ? gramasSugeridas(f) : '');
@@ -2110,7 +2167,7 @@ function salvarEdicaoItem() {
 function renderAdd() {
   const a = estado.add;
   const d = a.dietaId && dietaPorId(a.dietaId);
-  const lista = d ? refeicoesDaDieta() : refeicoesDoDia(a.data).filter((m) => m.id !== OUTROS);
+  const lista = d ? refeicoesNaDieta(d) : refeicoesDoDia(a.data).filter((m) => m.id !== OUTROS);
   const meal = derivados().refeicoes.get(a.mealId);
   $('#add-h').textContent = meal ? `Adicionar ${artigo(meal.name)} ${minuscula(meal.name)}` : 'Adicionar';
   $('#add-sub').textContent = d ? `Dieta · ${d.name}` : (a.data === R.hojeSP() ? 'Hoje' : dataMedia(a.data));
@@ -2199,8 +2256,8 @@ function nestaRefeicaoHTML() {
 /** Adicionando ao dia numa refeição que tem dieta: o que está previsto e ainda não entrou, a um toque. */
 function naDietaHTML() {
   const a = estado.add;
-  const d = dietaAtiva();
-  if (!d || (d.started_on && a.data < d.started_on)) return '';
+  const d = dietaDoDia(a.data);
+  if (!d) return '';
   const ja = new Set(itensDaRefeicao(a.data, a.mealId).map((e) => e.food_id));
   const faltam = itensDietaValores(d, a.mealId).filter((it) => !ja.has(it.food_id));
   if (!faltam.length) return '';
@@ -3036,8 +3093,9 @@ function arquivarAlimento() {
 
 const REGRAS_MACRO = ['min', 'range', 'max'];
 
-function rascunhoMetas() {
-  const m = metasMacro();
+/** dietaId: metas dessa dieta; null = metas gerais (dias sem dieta). */
+function rascunhoMetas(dietaId = null) {
+  const m = metasDe(dietaId ? dietaPorId(dietaId) : null);
   const r = {};
   MACROS.forEach((x) => {
     const g = m[x.k] || { target_g: '', rule: 'min' };
@@ -3081,16 +3139,22 @@ function renderMetas() {
       <button type="button" class="btn-circ press" data-acao="voltar" aria-label="Voltar">${ic(P.voltar, 20, 2.2)}</button>
       <button type="button" class="btn-escuro so-texto press" data-acao="metas-salvar">Salvar</button>
     </div>
-    <header class="cabecalho cabecalho-pilha"><p class="sobretitulo num">Peso de referência ${fmt.d1(peso)} kg · média 7 dias</p>
+    <header class="cabecalho cabecalho-pilha"><p class="sobretitulo num">${estado.metasDieta && dietaPorId(estado.metasDieta) ? `${esc(dietaPorId(estado.metasDieta).name)} · ` : ''}Peso de referência ${fmt.d1(peso)} kg</p>
       <h1 class="titulo">Metas de macros</h1></header>
     <section class="cartao metas-soma" aria-live="polite" id="metas-soma"></section>
     ${cartoes}`;
   atualizarMetas();
 }
 
+/** Calorias da dieta em edição nas metas (sem dieta, a meta de hoje). */
+function kcalDasMetas() {
+  const d = estado.metasDieta && dietaPorId(estado.metasDieta);
+  return d && num(d.kcal) ? num(d.kcal) : metaKcalEm(R.hojeSP());
+}
+
 function atualizarMetas() {
   const m = estado.metas;
-  const meta = metaKcalEm(R.hojeSP());
+  const meta = kcalDasMetas();
   const peso = pesoReferencia();
   const kc = (k, f) => (num(m[k].meta) || 0) * f;
   const pk = kc('protein', 4); const ck = kc('carb', 4); const gk = kc('fat', 9);
@@ -3118,7 +3182,9 @@ function atualizarMetas() {
 
 function salvarMetas() {
   const m = estado.metas;
-  const atuais = metasMacro();
+  const dieta = estado.metasDieta ? dietaPorId(estado.metasDieta) : null;
+  const atuais = metasDe(dieta);
+  const daDieta = {};
   for (const x of MACROS) {
     const mm = m[x.k];
     const alvo = num(mm.meta);
@@ -3127,11 +3193,11 @@ function salvarMetas() {
     const lo = num(mm.lo); const hi = num(mm.hi);
     if (regra === 'range' && !(lo !== null && hi !== null && lo <= alvo && alvo <= hi)) { aviso(`A faixa de ${x.nome.toLowerCase()} precisa conter a meta.`); return; }
     if (regra === 'max' && !(hi !== null && hi >= alvo)) { aviso(`O limite de ${x.nome.toLowerCase()} precisa ser maior que a meta.`); return; }
-    gravarLinha('macro_goals', {
-      id: atuais[x.k] ? atuais[x.k].id : novoId(), macro: x.k, target_g: alvo, rule: regra,
-      low_g: regra === 'range' ? lo : null, high_g: regra === 'min' ? null : hi,
-    });
+    const linha = { macro: x.k, target_g: alvo, rule: regra, low_g: regra === 'range' ? lo : null, high_g: regra === 'min' ? null : hi };
+    if (dieta) daDieta[x.k] = linha;
+    else gravarLinha('macro_goals', { id: atuais[x.k] && atuais[x.k].id ? atuais[x.k].id : novoId(), ...linha });
   }
+  if (dieta) salvarDieta(dieta, { macros: daDieta });
   processarFila();
   vibrar(10);
   aviso('Metas salvas');
@@ -3329,7 +3395,8 @@ function renderSemana() {
     if (sug.motivo === 'dobra') porque = `${base} − ${fmt.int(-sug.ajuste)} — a dobra abdominal subiu acima do limite.`;
     let acao = '';
     if (ehRecente) {
-      const aplicada = cache.kcal_targets.find((t) => t.effective_from === prox && num(t.kcal) === sug.valor);
+      const dProx = dietaDoDia(prox);
+      const aplicada = dProx ? num(dProx.kcal) === sug.valor : cache.kcal_targets.find((t) => t.effective_from === prox && num(t.kcal) === sug.valor);
       const mesma = Math.abs(sug.valor - metaKcalEm(R.hojeSP())) <= 10;
       const texto = aplicada ? `Meta da semana ${w + 1}: ${fmt.int(sug.valor)} ✓` : (mesma ? `Confirmar meta de ${fmt.int(sug.valor)}` : `Usar ${fmt.int(sug.valor)} como meta`);
       acao = `<button type="button" class="btn-aplicar press" data-acao="aplicar-meta" aria-pressed="${!!aplicada}">${texto}</button>`;
@@ -3401,6 +3468,13 @@ function aplicarMeta() {
   const s = semanas()[w - 1];
   if (!s || !s.sugestao) return;
   const prox = R.inicioDaSemana(w + 1, c.inicio);
+  // Com dieta, a sugestão vira a meta da dieta (vale para os dias com ela).
+  const d = dietaDoDia(prox);
+  if (d) {
+    if (num(d.kcal) !== s.sugestao.valor) { salvarDieta(d, { kcal: s.sugestao.valor }); vibrar(10); aviso(`${d.name}: meta de ${fmt.int(s.sugestao.valor)} kcal`); }
+    renderSemana();
+    return;
+  }
   const existente = cache.kcal_targets.find((t) => t.effective_from === prox);
   if (existente && num(existente.kcal) === s.sugestao.valor) {
     apagarLinha('kcal_targets', existente.id);
@@ -3737,10 +3811,10 @@ function renderAjustes() {
 
     <h2 class="titulo-grupo">Alimentação</h2>
     <div class="grupo">
-      ${linhaAjuste({ acao: 'editar', dados: 'data-ed="kcal"', titulo: 'Meta de calorias', sub: `±${fmt.int(c.ajusteKcal)} quando fora do ritmo${anterior ? ' · era ' + fmt.int(anterior) : ''}`, valor: `${fmt.int(metaAtual)} kcal` })}
-      ${linhaAjuste({ acao: 'ir', dados: 'data-tela="metas"', titulo: 'Metas de macros', sub: 'metas e limites por dia', valor: metas.protein ? `P ${fmt.int(num(metas.protein.target_g))} · C ${fmt.int(num(metas.carb.target_g))} · G ${fmt.int(num(metas.fat.target_g))}` : '' })}
+      ${linhaAjuste({ acao: 'editar', dados: 'data-ed="kcal"', titulo: 'Meta de calorias', sub: dietaAtiva() ? `da dieta ${esc(dietaAtiva().name)} · ±${fmt.int(c.ajusteKcal)} fora do ritmo` : `±${fmt.int(c.ajusteKcal)} quando fora do ritmo${anterior ? ' · era ' + fmt.int(anterior) : ''}`, valor: `${fmt.int(metaAtual)} kcal` })}
+      ${linhaAjuste({ acao: 'ir', dados: 'data-tela="metas"', titulo: 'Metas de macros', sub: dietaAtiva() ? `da dieta ${esc(dietaAtiva().name)}` : 'metas e limites por dia', valor: metas.protein ? `P ${fmt.int(num(metas.protein.target_g))} · C ${fmt.int(num(metas.carb.target_g))} · G ${fmt.int(num(metas.fat.target_g))}` : '' })}
       ${linhaAjuste({ acao: 'ir', dados: 'data-tela="alimentos"', titulo: 'Meus alimentos', valor: String(cache.foods.filter((f) => !f.archived).length) })}
-      ${linhaAjuste({ acao: 'ir', dados: 'data-tela="dietas"', titulo: 'Dietas', sub: 'refeições padrão para só confirmar', valor: dietaAtiva() ? esc(dietaAtiva().name) : (cache.diets.length ? 'nenhuma em uso' : '') })}
+      ${linhaAjuste({ acao: 'ir', dados: 'data-tela="dietas"', titulo: 'Dietas', sub: 'metas, refeições e alimentos de cada uma', valor: dietaAtiva() ? esc(dietaAtiva().name) : (cache.diets.length ? 'nenhuma hoje' : '') })}
     </div>
 
     <h2 class="titulo-grupo">Minhas refeições</h2>
@@ -3751,7 +3825,7 @@ function renderAjustes() {
       })).join('')}
       <button type="button" class="linha-item" data-acao="editar" data-ed="refeicao">${ic(P.mais, 18, 2.2, ' class="chevron"')}<span class="li-titulo">Adicionar refeição</span></button>
     </div>
-    <p class="nota-grupo num">${ativas} refeições aparecem no Hoje, nesse horário. Uma refeição desligada volta a aparecer no dia em que tiver algum item.</p>
+    <p class="nota-grupo num">${dietaAtiva() ? `Hoje as refeições vêm da dieta ${esc(dietaAtiva().name)}; estes interruptores valem para os dias sem dieta.` : `${ativas} refeições aparecem no Hoje, nesse horário.`} Uma refeição desligada volta a aparecer no dia em que tiver algum item.</p>
 
     <h2 class="titulo-grupo">Calorias gastas</h2>
     <div class="grupo">
@@ -3867,7 +3941,7 @@ const EDITORES = {
   kcal: () => ({
     titulo: 'Meta de calorias',
     campos: [
-      { k: 'kcal', rotulo: 'Meta a partir de hoje', tipo: 'int', valor: String(metaKcalEm(R.hojeSP())), sufixo: 'kcal' },
+      { k: 'kcal', rotulo: dietaAtiva() ? `Meta da dieta ${esc(dietaAtiva().name)}` : 'Meta a partir de hoje', tipo: 'int', valor: String(metaKcalEm(R.hojeSP())), sufixo: 'kcal' },
       { k: 'kcal_adjust', rotulo: 'Ajuste quando fora do ritmo', tipo: 'int', valor: String(cache.settings.kcal_adjust), sufixo: 'kcal' },
       { k: 'surplus_band_min', rotulo: 'Saldo diário ideal: de', tipo: 'int', valor: String(cache.settings.surplus_band_min), sufixo: 'kcal' },
       { k: 'surplus_band_max', rotulo: 'até', tipo: 'int', valor: String(cache.settings.surplus_band_max), sufixo: 'kcal' },
@@ -3876,7 +3950,9 @@ const EDITORES = {
       const k = num(v.kcal); const aj = num(v.kcal_adjust); const a = num(v.surplus_band_min); const b = num(v.surplus_band_max);
       if (!(k > 800) || aj === null || a === null || b === null || a > b) return 'Confira os valores.';
       const hoje = R.hojeSP();
-      if (Math.round(k) !== metaKcalEm(hoje)) {
+      const d = dietaAtiva();
+      if (d) salvarDieta(d, { kcal: Math.round(k) });
+      else if (Math.round(k) !== metaKcalEm(hoje)) {
         const ex = cache.kcal_targets.find((t) => t.effective_from === hoje);
         gravarLinha('kcal_targets', { id: ex ? ex.id : novoId(), effective_from: hoje, kcal: Math.round(k), reason: 'Ajuste manual' });
       }
@@ -4016,7 +4092,7 @@ function renderResumo() {
   const d = derivados();
   const tot = totaisDo(data);
   const meta = metaKcalEm(data);
-  const metas = metasMacro();
+  const metas = metasMacro(data);
   const log = logDo(data);
   const gasto = log && num(log.kcal_burned) !== null ? num(log.kcal_burned) : null;
   const saldo = R.saldoDia(tot.kcal, gasto);
@@ -4463,21 +4539,22 @@ function resumoMacrosTexto(t) {
 }
 
 function avisoSoLocal() {
-  return soLocal.diets && !MODO_LOCAL
+  return (soLocal.diets || soLocal.diet_days) && !MODO_LOCAL
     ? `<p class="dica alerta">${ic(P.atencao, 18)}<span>As dietas estão só neste aparelho. Para guardar no Supabase, rode <b>supabase/003_dietas.sql</b> no SQL Editor; o app envia sozinho depois.</span></p>` : '';
 }
 
 function renderDietas() {
   const el = $('#dietas');
   if (!cache.settings) { el.innerHTML = ''; return; }
-  const lista = [...cache.diets].sort((a, b) => (b.active - a.active) || a.name.localeCompare(b.name, 'pt-BR'));
-  const meta = metaKcalEm(R.hojeSP());
+  const hoje = dietaAtiva();
+  const lista = [...cache.diets].sort((a, b) => (a.sort - b.sort) || a.name.localeCompare(b.name, 'pt-BR'));
   const cartoes = lista.map((d) => {
     const t = totaisDieta(d);
-    const n = refeicoesDaDieta().filter((m) => itensDaDieta(d, m.id).length).length;
-    return `<button type="button" class="dieta-cartao press${d.active ? ' is-ativa' : ''}" data-acao="abrir-dieta" data-id="${d.id}">
-      <span class="dc-topo"><span class="dc-nome">${esc(d.name)}</span>${d.active ? `<span class="chip chip-icone c-ok">${ic(P.check, 12, 3)}Em uso</span>` : ''}</span>
-      <span class="dc-kcal num"><b>${fmt.int(t.kcal)}</b> <small>de ${fmt.int(meta)} kcal</small></span>
+    const n = refeicoesNaDieta(d).length;
+    const ativa = hoje && hoje.id === d.id;
+    return `<button type="button" class="dieta-cartao press${ativa ? ' is-ativa' : ''}" data-acao="abrir-dieta" data-id="${d.id}">
+      <span class="dc-topo"><span class="dc-nome">${esc(d.name)}</span>${ativa ? `<span class="chip chip-icone c-ok">${ic(P.check, 12, 3)}Hoje</span>` : ''}</span>
+      <span class="dc-kcal num"><b>${fmt.int(metaDaDieta(d))}</b> <small>kcal de meta · ${fmt.int(t.kcal)} previstas</small></span>
       <span class="ltv-macros num">${macrosIcHTML(t, { int: true })}<span class="dc-n">${n} ${n === 1 ? 'refeição' : 'refeições'}</span></span>
     </button>`;
   }).join('');
@@ -4487,15 +4564,20 @@ function renderDietas() {
       <button type="button" class="btn-escuro press" data-acao="dieta-nova">${ic(P.mais, 18, 2.4)}Nova dieta</button>
     </div>
     <header class="cabecalho cabecalho-pilha">
-      <p class="sobretitulo num">${lista.length ? `${lista.length} ${lista.length === 1 ? 'dieta' : 'dietas'}${dietaAtiva() ? ' · 1 em uso' : ' · nenhuma em uso'}` : 'Refeições padrão'}</p>
+      <p class="sobretitulo num">${hoje ? `Hoje: ${esc(hoje.name)}` : 'Nenhuma dieta hoje'}</p>
       <h1 class="titulo">Dietas</h1></header>
     ${avisoSoLocal()}
     ${lista.length ? `<div class="dietas-lista">${cartoes}</div>` : `<div class="cartao vazio-dieta">
       <span class="icone-44 icone-violeta">${ic(P.prato, 24, 1.8)}</span>
-      <h2 class="h2-16">Monte sua dieta</h2>
-      <p class="texto-14">Escolha os alimentos e as quantidades de cada refeição. Com a dieta em uso, cada refeição do dia já abre com o que está previsto: você só confirma se comeu aquilo ou ajusta o que mudou.</p>
+      <h2 class="h2-16">Monte suas dietas</h2>
+      <p class="texto-14">Cada dieta tem a própria meta de calorias, as metas de macros, as refeições e os alimentos de cada uma. Troque no topo do Hoje: bulking num período, cutting no outro. Peso, medidas e estatísticas continuam os mesmos.</p>
       <button type="button" class="btn-principal press" data-acao="dieta-nova">${ic(P.mais, 18, 2.4)}Criar dieta</button></div>`}
-    <p class="nota-rodape">Só uma dieta fica em uso por vez. Ter outras (dia de treino, dia de descanso) ajuda a trocar rápido.</p>`;
+    <p class="nota-rodape">Trocar a dieta no Hoje vale daquele dia em diante. Os dias anteriores continuam com a dieta que tinham.</p>`;
+}
+
+/** Meta de calorias da dieta (dietas antigas sem meta usam a geral de hoje). */
+function metaDaDieta(d) {
+  return num(d.kcal) || (() => { const m = R.metaVigente(cache.kcal_targets, R.hojeSP()); return m ? num(m.kcal) : 2900; })();
 }
 
 function renderDieta() {
@@ -4507,13 +4589,17 @@ function renderDieta() {
     return;
   }
   const t = totaisDieta(d);
-  const meta = metaKcalEm(R.hojeSP());
-  const metas = metasMacro();
+  const meta = metaDaDieta(d);
+  const metas = metasDe(d);
   const dif = t.kcal - meta;
   const vazia = t.kcal === 0;
   const ultimoDia = vazia ? ultimoDiaComRegistro() : null;
   const novo = estado.dietaNovoItem;
   estado.dietaNovoItem = null;
+  const ehHoje = (dietaAtiva() || {}).id === d.id;
+  const incluidas = refeicoesNaDieta(d);
+  const ids = new Set(incluidas.map((m) => m.id));
+  const fora = [...cache.meal_types].filter((m) => !ids.has(m.id)).sort(porHorario);
 
   const blocoMacro = (k, nomeM, rot) => {
     const g = metas[k] ? num(metas[k].target_g) : null;
@@ -4521,7 +4607,7 @@ function renderDieta() {
     return `<div class="mb mb-${rot}"><span class="mb-rot">${icMacro(rot, 15)}${nomeM}</span><span class="mb-v">${fmt.int(t[key])} g</span>${g ? `<span class="mb-meta">meta ${fmt.int(g)}</span>` : ''}</div>`;
   };
 
-  const secoes = refeicoesDaDieta().map((m) => {
+  const secoes = incluidas.map((m) => {
     const itens = itensDietaValores(d, m.id);
     const tm = R.somarItens(itens);
     const linhas = itens.map((e) => {
@@ -4535,56 +4621,74 @@ function renderDieta() {
         <button type="button" class="nr-tirar press hit" data-acao="dieta-item-tirar" data-meal="${m.id}" data-id="${e.id}" aria-label="Tirar ${esc(e.food_name)} da dieta">${ic(P.menos, 14, 2.6)}</button></li>`;
     }).join('');
     const ultimo = !itens.length ? ultimoDiaComRefeicao(m.id) : null;
-    const copiar = ultimo ? `<button type="button" class="dr-copiar press" data-acao="dieta-copiar" data-meal="${m.id}" data-data="${ultimo}">${ic(P.copiar, 16, 2)}Copiar o que comi em ${ultimo === R.hojeSP() ? 'hoje' : diaMes(ultimo)}</button>` : '';
-    return `<section class="dieta-ref${m.active ? '' : ' is-desligada'}" aria-labelledby="dr-${m.id}">
+    const copiar = ultimo ? `<button type="button" class="dr-copiar press" data-acao="dieta-copiar" data-meal="${m.id}" data-data="${ultimo}">${ic(P.copiar, 16, 2)}Copiar de ${ultimo === R.hojeSP() ? 'hoje' : diaMes(ultimo)}</button>` : '';
+    return `<section class="dieta-ref" aria-labelledby="dr-${m.id}">
       <div class="dr-topo"><span class="dr-hora num">${m.default_time || '—'}</span>
-        <h2 id="dr-${m.id}">${esc(m.name)}</h2>${m.active ? '' : '<span class="chip c-neutro">desligada</span>'}
+        <h2 id="dr-${m.id}">${esc(m.name)}</h2>
         ${itens.length ? `<span class="dr-kcal num">${fmt.int(tm.kcal)}<small> kcal</small></span>` : ''}</div>
       ${itens.length ? `<ol class="nesta-lista dr-lista">${linhas}</ol>` : ''}
       <div class="dr-acoes">
         <button type="button" class="dr-add press" data-acao="dieta-add" data-meal="${m.id}">${ic(P.mais, 16, 2.4)}${itens.length ? 'Alimento' : 'Adicionar alimentos'}</button>
-        ${copiar}</div>
+        ${copiar}
+        <button type="button" class="dr-tirar-ref press" data-acao="dieta-ref-tirar" data-meal="${m.id}" aria-label="Tirar ${esc(m.name)} desta dieta">Tirar da dieta</button></div>
     </section>`;
   }).join('');
 
-  const desde = d.started_on ? (d.started_on === R.hojeSP() ? 'desde hoje' : `desde ${diaMes(d.started_on)}`) : '';
+  const regra = (k) => { const g = metas[k]; return g ? fmt.int(num(g.target_g)) : '–'; };
   el.innerHTML = `
     <div class="barra-topo">
       <button type="button" class="btn-circ press" data-acao="voltar" aria-label="Voltar">${ic(P.voltar, 20, 2.2)}</button>
       <button type="button" class="btn-circ press" data-acao="dieta-menu" aria-label="Renomear, duplicar ou apagar">${PONTOS}</button>
     </div>
     <header class="cabecalho cabecalho-pilha">
-      <p class="sobretitulo num">${d.active ? `Em uso ${desde}` : 'Dieta'}</p>
+      <p class="sobretitulo num">${ehHoje ? 'Dieta de hoje' : 'Dieta'}</p>
       <h1 class="titulo">${esc(d.name)}</h1></header>
     ${avisoSoLocal()}
-    <section class="cartao" aria-label="Total da dieta">
-      <div class="tr-topo"><p class="tr-kcal num"><span class="n">${fmt.int(t.kcal)}</span><span class="u">kcal</span></p>
-        <span class="tr-share num">${vazia ? `meta ${fmt.int(meta)} kcal` : `${Math.abs(dif) < 1 ? 'na meta' : `${sinal(dif)} vs. meta`} de ${fmt.int(meta)}`}</span></div>
+    <section class="cartao" aria-label="Previsto pela dieta">
+      <div class="tr-topo"><p class="tr-kcal num"><span class="n">${fmt.int(t.kcal)}</span><span class="u">kcal previstas</span></p>
+        <span class="tr-share num">${vazia ? '' : (Math.abs(dif) < 1 ? 'na meta' : `${sinal(dif)} vs. meta`)}</span></div>
       <div class="macro-blocos num">${blocoMacro('protein', 'Proteína', 'prot')}${blocoMacro('carb', 'Carbo', 'carb')}${blocoMacro('fat', 'Gordura', 'gord')}</div>
-      ${d.active
-        ? `<div class="dieta-em-uso"><span class="chip chip-26 chip-icone c-ok">${ic(P.check, 13, 2.8)}Em uso</span>
-            <span class="li-sub">As refeições vazias do dia abrem com o previsto.</span>
-            <button type="button" class="link link-13 hit" data-acao="dieta-parar">Parar</button></div>`
-        : `<button type="button" class="btn-principal press" data-acao="dieta-usar"${vazia ? ' disabled' : ''}>${ic(P.check, 20, 2.4)}Usar esta dieta</button>`}
+      ${ehHoje
+        ? `<div class="dieta-em-uso"><span class="chip chip-26 chip-icone c-ok">${ic(P.check, 13, 2.8)}Hoje</span>
+            <span class="li-sub">Troque no topo do Hoje.</span></div>`
+        : `<button type="button" class="btn-principal press" data-acao="dieta-usar">${ic(P.check, 20, 2.4)}Usar a partir de hoje</button>`}
     </section>
+    <h2 class="titulo-grupo">Metas desta dieta</h2>
+    <div class="grupo">
+      ${linhaAjuste({ acao: 'dieta-kcal', titulo: 'Meta de calorias', valor: `${fmt.int(meta)} kcal` })}
+      ${linhaAjuste({ acao: 'dieta-macros', titulo: 'Metas de macros', valor: `P ${regra('protein')} · C ${regra('carb')} · G ${regra('fat')}` })}
+    </div>
     ${ultimoDia ? `<button type="button" class="cartao-linha press" data-acao="dieta-copiar-dia" data-data="${ultimoDia}">
       <span class="icone-40 icone-violeta">${ic(P.copiar, 20)}</span>
       <span class="cl-texto"><span class="cl-titulo">Começar pelo que comi em ${ultimoDia === R.hojeSP() ? 'hoje' : diaMes(ultimoDia)}</span>
-        <span class="cl-sub">Copia todas as refeições desse dia; depois é só ajustar</span></span>${ic(P.avancar, 20, 2)}</button>` : ''}
-    <div class="dieta-refs">${secoes}</div>
-    <p class="nota-rodape">Os valores vêm de Meus alimentos: corrigir um alimento corrige a dieta. Ao usar a dieta, as refeições desligadas que têm alimentos aqui voltam a aparecer no Hoje.</p>`;
+        <span class="cl-sub">Copia as refeições desse dia; depois é só ajustar</span></span>${ic(P.avancar, 20, 2)}</button>` : ''}
+    <h2 class="titulo-grupo">Refeições</h2>
+    <div class="dieta-refs">${secoes || '<div class="cartao"><p class="texto-14">Nenhuma refeição nesta dieta. Inclua abaixo.</p></div>'}</div>
+    ${fora.length ? `<div class="dr-fora"><span class="li-sub">Fora desta dieta</span>
+      ${fora.map((m) => `<button type="button" class="chip-ref press" data-acao="dieta-ref-incluir" data-meal="${m.id}">${ic(P.mais, 14, 2.6)} ${esc(m.name)}</button>`).join('')}</div>` : ''}
+    <p class="nota-rodape">Os valores vêm de Meus alimentos: corrigir um alimento corrige a dieta. Peso, medidas e estatísticas não dependem da dieta.</p>`;
 }
 
-/** Nova dieta: pede o nome e abre a dieta. */
+/** Nova dieta: pede o nome; começa com as metas e as refeições de hoje. */
 function novaDieta() {
   const n = cache.diets.length;
   abrirEditor({
     titulo: 'Nova dieta',
-    campos: [{ k: 'name', rotulo: 'Nome', tipo: 'text', valor: n ? `Dieta ${n + 1}` : 'Minha dieta', dica: 'ex.: Dia de treino' }],
+    sub: 'Começa com as metas e as refeições de hoje; depois é só ajustar.',
+    campos: [{ k: 'name', rotulo: 'Nome', tipo: 'text', valor: n ? '' : 'Bulking', dica: 'ex.: Bulking, Cutting' }],
     salvar: (v) => {
       if (!v.name) return 'Dê um nome à dieta.';
-      const d = salvarDieta({ id: novoId(), name: v.name.slice(0, 40), active: false, started_on: null, meals: [], sort: n }, {});
-      aposVoltar = () => { if (estado.tela === 'dietas') irPara('dieta', { id: d.id }); };
+      const hoje = R.hojeSP();
+      const base = dietaDoDia(hoje);
+      const meals = base ? (base.meals || []).map((m) => ({ meal_type_id: m.meal_type_id, items: [] }))
+        : refeicoesDoDia(hoje).filter((m) => m.id !== OUTROS).map((m) => ({ meal_type_id: m.id, items: [] }));
+      const macros = {};
+      const atuais = metasMacro(hoje);
+      MACROS.forEach((x) => { const g = atuais[x.k]; if (g) macros[x.k] = { macro: x.k, target_g: num(g.target_g), rule: g.rule, low_g: num(g.low_g), high_g: num(g.high_g) }; });
+      const d = salvarDieta({ id: novoId(), name: v.name.slice(0, 40), active: false, started_on: null, kcal: metaKcalEm(hoje), macros, meals, sort: n }, {});
+      // A primeira dieta já vale para hoje.
+      if (!base) selecionarDieta(hoje, d.id);
+      aposVoltar = () => { if (estado.tela === 'dietas' || estado.tela === 'hoje') irPara('dieta', { id: d.id }); };
       return null;
     },
   });
@@ -4615,17 +4719,10 @@ function menuDieta(d) {
 }
 
 function usarDieta(d) {
-  cache.diets.forEach((x) => { if (x.active && x.id !== d.id) gravarLinha('diets', { ...x, active: false }); });
-  gravarLinha('diets', { ...d, active: true, started_on: R.hojeSP() });
-  // As refeições com alimentos na dieta passam a aparecer no Hoje.
-  const ligadas = [];
-  refeicoesDaDieta().forEach((m) => {
-    if (!m.active && itensDaDieta(d, m.id).length) { gravarLinha('meal_types', { ...m, active: true }); ligadas.push(m.name); }
-  });
-  processarFila();
+  const desfazer = selecionarDieta(R.hojeSP(), d.id);
   vibrar(12);
   renderTelaAtual();
-  aviso(`Usando ${d.name}. As refeições de hoje já abrem com o previsto.${ligadas.length ? ` ${ligadas.join(', ')} ${ligadas.length === 1 ? 'voltou' : 'voltaram'} ao Hoje.` : ''}`, { duracao: 6000 });
+  aviso(`${d.name} a partir de hoje`, { acao: 'Desfazer', fn: () => { desfazer(); renderTelaAtual(); } });
 }
 
 /** Copia para a dieta o que foi comido numa refeição (ou no dia todo) de uma data. */
@@ -4685,7 +4782,11 @@ function estadoDoHash(hash) {
 function aplicarParams(s, novo = false) {
   if (s.tela === 'refeicao') { estado.refeicao = { mealId: s.mealId, data: s.data }; estado.editandoItens = false; estado.ajustandoPlano = false; }
   if (s.tela === 'alimento' && (novo || !estado.alimento || estado.alimento.id !== (s.id || null))) estado.alimento = rascunhoAlimento(s.id, s.nome || '', s.voltarAdd || null, s.prefill || null);
-  if (s.tela === 'metas' && (novo || !estado.metas)) estado.metas = rascunhoMetas();
+  if (s.tela === 'metas' && (novo || !estado.metas)) {
+    // Sem dieta escolhida, edita as metas da dieta de hoje (se houver).
+    estado.metasDieta = s.dietaId !== undefined ? s.dietaId : ((dietaAtiva() || {}).id || null);
+    estado.metas = rascunhoMetas(estado.metasDieta);
+  }
   if (s.tela === 'dieta') estado.dieta = { id: s.id };
   if (s.tela === 'checkin' && (novo || !estado.checkin || estado.checkin.w !== (s.semana || semanaAtual()))) estado.checkin = rascunhoCheckin(s.semana || semanaAtual());
 }
@@ -5123,19 +5224,56 @@ const ACOES = {
     const d = dietaPorId(estado.dieta.id);
     if (!d) return;
     const meals = (d.meals || []).map((m) => ({ ...m, items: (m.items || []).map((it) => ({ ...it, id: novoId() })) }));
-    const copia = salvarDieta({ id: novoId(), name: `${d.name} (cópia)`.slice(0, 40), active: false, started_on: null, meals, sort: cache.diets.length }, {});
+    const { updated_at, ...resto } = d;
+    const copia = salvarDieta({ ...resto, id: novoId(), name: `${d.name} (cópia)`.slice(0, 40), active: false, started_on: null, meals, sort: cache.diets.length }, {});
     aposVoltar = () => { if (estado.tela === 'dieta') { history.replaceState({ tela: 'dieta', id: copia.id }, '', hashDe({ tela: 'dieta', id: copia.id })); estado.dieta = { id: copia.id }; renderDieta(); } };
     fecharSheet();
     aviso('Dieta duplicada. Esta é a cópia.');
   },
   'dieta-usar': () => { const d = dietaPorId(estado.dieta.id); if (d) usarDieta(d); },
-  'dieta-parar': () => {
+  'dieta-escolher': (el) => {
+    const data = estado.data;
+    const atual = dietaDoDia(data);
+    if (atual && atual.id === el.dataset.id) { irPara('dieta', { id: atual.id }); return; }   // tocar na escolhida abre
+    const d = dietaPorId(el.dataset.id);
+    if (!d) return;
+    const desfazer = selecionarDieta(data, d.id);
+    vibrar(10);
+    renderHoje();
+    const quando = data === R.hojeSP() ? 'hoje' : diaMes(data);
+    aviso(`${d.name} a partir de ${quando}`, { acao: 'Desfazer', fn: () => { desfazer(); renderTelaAtual(); } });
+  },
+  'dieta-kcal': () => {
     const d = dietaPorId(estado.dieta.id);
     if (!d) return;
-    salvarDieta(d, { active: false });
+    abrirEditor({
+      titulo: 'Meta de calorias',
+      sub: `Dieta ${d.name}`,
+      campos: [{ k: 'kcal', rotulo: 'Meta por dia', tipo: 'int', valor: String(metaDaDieta(d)), sufixo: 'kcal', dica: 'vale nos dias com esta dieta' }],
+      salvar: (v) => {
+        const k = num(v.kcal);
+        if (!(k > 800)) return 'Confira a meta.';
+        salvarDieta(d, { kcal: Math.round(k) });
+        return null;
+      },
+    });
+  },
+  'dieta-macros': () => irPara('metas', { dietaId: estado.dieta.id }),
+  'dieta-ref-tirar': (el) => {
+    const d = dietaPorId(estado.dieta.id);
+    if (!d) return;
+    const antes = d.meals;
+    salvarDieta(d, { meals: (d.meals || []).filter((m) => m.meal_type_id !== el.dataset.meal) });
     vibrar(8);
-    renderTelaAtual();
-    aviso(`${d.name} fora de uso`, { acao: 'Desfazer', fn: () => { const x = dietaPorId(d.id); if (x) salvarDieta(x, { active: true }); renderTelaAtual(); } });
+    renderDieta();
+    aviso(`${nomeRefeicao(el.dataset.meal)} fora desta dieta`, { acao: 'Desfazer', fn: () => { const x = dietaPorId(d.id); if (x) salvarDieta(x, { meals: antes }); renderTelaAtual(); } });
+  },
+  'dieta-ref-incluir': (el) => {
+    const d = dietaPorId(estado.dieta.id);
+    if (!d) return;
+    salvarDieta(d, { meals: [...(d.meals || []), { meal_type_id: el.dataset.meal, items: [] }] });
+    vibrar(8);
+    renderDieta();
   },
   'dieta-add': (el) => abrirAdd({ dietaId: estado.dieta.id, mealId: el.dataset.meal }),
   'dieta-item': (el) => {
@@ -5187,7 +5325,7 @@ const ACOES = {
   'metas-regra': (el) => { estado.metas[el.dataset.k].regra = Number(el.dataset.i); renderMetas(); },
   'metas-carbo': () => {
     const m = estado.metas;
-    m.carb.meta = String(R.carboParaFechar(metaKcalEm(R.hojeSP()), num(m.protein.meta), num(m.fat.meta)));
+    m.carb.meta = String(R.carboParaFechar(kcalDasMetas(), num(m.protein.meta), num(m.fat.meta)));
     renderMetas();
   },
   'metas-salvar': () => salvarMetas(),

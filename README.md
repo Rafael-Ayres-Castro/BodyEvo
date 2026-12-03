@@ -38,7 +38,7 @@ node --test
 
 1. Crie um projeto em [supabase.com](https://supabase.com). Recomendo um projeto só para o BodyEvo, separado do FastRep; o plano gratuito permite dois.
 2. **SQL Editor › New query:** cole `supabase/001_schema.sql` e clique em **Run**. Pode rodar de novo sem problema.
-   Depois, do mesmo jeito, rode `supabase/003_dietas.sql` (tabela `diets`, das dietas). Sem ela o app funciona, mas guarda as dietas só no aparelho e avisa na tela Dietas; quando a tabela existir, ele envia sozinho.
+   Depois, do mesmo jeito, rode `supabase/003_dietas.sql` (tabelas `diets` e `diet_days`: cada dieta com metas e refeições próprias, e a dieta de cada dia). Sem ela o app funciona, mas guarda as dietas só no aparelho e avisa na tela Dietas; quando a tabela existir, ele envia sozinho.
 3. **Authentication › Users › Add user › Create new user:** coloque seu e-mail e uma senha e marque **Auto Confirm User**. O login do app é por **e-mail e senha**; não precisa de SMTP, de template de e-mail nem de URLs de redirecionamento.
 4. **Authentication › Sign In / Providers:** desligue **Allow new users to sign up**. O app não cria contas; só o usuário do passo 3 entra.
 5. **Project Settings › API:** copie a *Project URL* e a chave **publishable** para o topo de `app.js`:

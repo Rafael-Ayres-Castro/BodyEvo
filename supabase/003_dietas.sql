@@ -1,5 +1,5 @@
 -- =====================================================================
--- BodyEvo — dietas (refeições padrão para confirmar no dia)
+-- BodyEvo — dietas (metas, refeições e alimentos de cada dieta) e a dieta de cada dia
 -- Rode no Supabase: SQL Editor › New query › cole este arquivo › Run.
 -- Pode rodar de novo sem quebrar nada.
 --
@@ -9,7 +9,11 @@
 -- Os valores por 100 g vêm do alimento (foods) na hora de mostrar e de confirmar:
 -- a dieta é um plano. O histórico continua só em meal_entries, que só recebe
 -- linhas quando você confirma uma refeição.
--- Só uma dieta fica em uso (active); started_on = dia em que passou a valer.
+-- Cada dieta tem a própria meta de calorias (kcal) e metas de macros (macros, jsonb:
+--   { "protein": { "target_g": 166, "rule": "min", "low_g": null, "high_g": null }, ... }).
+-- diet_days guarda as trocas: a dieta de um dia é a da última troca até ele (diet_id null =
+-- sem dieta). Peso, medidas e estatísticas não dependem da dieta.
+-- active/started_on são da primeira versão (o app converte para diet_days).
 -- Enquanto esta tabela não existir, o app guarda as dietas só no aparelho e
 -- as envia sozinho quando ela aparecer.
 -- =====================================================================
@@ -21,19 +25,39 @@ create table if not exists public.diets (
   active boolean not null default false,
   started_on date,
   meals jsonb not null default '[]'::jsonb,
+  kcal int,
+  macros jsonb,
   sort int not null default 0,
   updated_at timestamptz not null default now()
 );
+alter table public.diets add column if not exists kcal int;
+alter table public.diets add column if not exists macros jsonb;
 
-alter table public.diets enable row level security;
+create table if not exists public.diet_days (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null default auth.uid() references auth.users on delete cascade,
+  date date not null,
+  diet_id uuid,              -- sem FK: apagar a dieta não pode quebrar o histórico
+  updated_at timestamptz not null default now(),
+  unique (user_id, date)
+);
 
-drop policy if exists dono on public.diets;
-create policy dono on public.diets for all to authenticated
-  using (user_id = (select auth.uid())) with check (user_id = (select auth.uid()));
-
-drop trigger if exists tocar on public.diets;
-create trigger tocar before update on public.diets
-  for each row execute function public.tocar_updated_at();
+do $$
+declare t text;
+begin
+  foreach t in array array['diets','diet_days']
+  loop
+    execute format('alter table public.%I enable row level security', t);
+    execute format('drop policy if exists dono on public.%I', t);
+    execute format(
+      'create policy dono on public.%I for all to authenticated
+         using (user_id = (select auth.uid())) with check (user_id = (select auth.uid()))', t);
+    execute format('drop trigger if exists tocar on public.%I', t);
+    execute format(
+      'create trigger tocar before update on public.%I
+         for each row execute function public.tocar_updated_at()', t);
+  end loop;
+end $$;
 
 -- A API do Supabase só enxerga a tabela nova depois de recarregar o esquema.
 notify pgrst, 'reload schema';

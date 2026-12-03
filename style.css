@@ -1366,14 +1366,30 @@ body.com-sheet #palco { transform: translateY(12px) scale(0.92); border-radius: 
 .ltv-ok span { background: var(--violeta-fundo); color: var(--violeta-forte); }
 .ltv-cartao.entrou { animation: entrou 260ms var(--ease-out) backwards; }
 
-.dieta-pilula {
-  display: flex; align-items: center; gap: 10px; width: 100%; padding: 10px 12px 10px 10px; margin-top: -2px;
-  border-radius: var(--r-18); background: var(--cartao-vidro-3); text-align: left;
+/* Hoje: seletor de dieta logo abaixo do título. Rola de lado quando há muitas. */
+.seletor-dieta { display: flex; align-items: center; gap: 8px; margin: -2px 0 2px; }
+.sd-trilho {
+  flex: 1; min-width: 0; display: flex; gap: 8px; overflow-x: auto; scrollbar-width: none;
+  padding: 2px; margin: -2px; scroll-snap-type: x proximity;
 }
-.dp-titulo { font-size: 14px; font-weight: 750; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.dieta-pilula .cl-sub { font-size: 12px; }
-.dp-kcal { flex: none; font-size: 15px; font-weight: 800; letter-spacing: -0.01em; }
-.dp-kcal small { font-size: 11px; font-weight: 650; color: var(--texto-2); letter-spacing: 0; }
+.sd-trilho::-webkit-scrollbar { display: none; }
+.sd-chip {
+  flex: none; height: 38px; padding: 0 16px; border-radius: 19px; scroll-snap-align: start;
+  background: var(--cartao-vidro-2); color: var(--texto-4); font-size: 14px; font-weight: 700; white-space: nowrap;
+  box-shadow: var(--sombra-leve);
+}
+.sd-chip[aria-pressed="true"] { background: var(--texto); color: var(--branco); }
+.sd-nova { width: 38px; padding: 0; display: inline-flex; align-items: center; justify-content: center; color: var(--violeta-forte); }
+.sd-editar {
+  width: 38px; height: 38px; flex: none; border-radius: 19px; display: flex; align-items: center; justify-content: center;
+  background: var(--violeta-fundo); color: var(--violeta-forte);
+}
+.seletor-vazio {
+  display: flex; align-items: center; gap: 10px; width: 100%; padding: 10px 14px 10px 10px; text-align: left;
+  border-radius: var(--r-18); background: var(--cartao-vidro-3); color: var(--violeta-forte);
+}
+.dp-titulo { font-size: 14px; font-weight: 750; color: var(--texto); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.seletor-vazio .cl-sub { font-size: 12px; }
 
 /* Refeição prevista: os itens ficam como planejados e a pergunta embaixo */
 .item-linha.is-prevista { touch-action: auto; }
@@ -1422,6 +1438,10 @@ body.com-sheet #palco { transform: translateY(12px) scale(0.92); border-radius: 
   height: 36px; padding: 0 14px 0 10px; border-radius: 18px; display: inline-flex; align-items: center; gap: 4px;
   background: var(--violeta-fundo); color: var(--violeta-forte); font-size: 13px; font-weight: 750;
 }
+.dr-tirar-ref { height: 36px; margin-left: auto; font-size: 13px; font-weight: 650; color: var(--texto-2); }
+.dr-fora { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 0 4px; }
+.dr-fora .li-sub { width: 100%; }
+.dr-fora .chip-ref { display: inline-flex; align-items: center; gap: 2px; }
 .dr-copiar { height: 36px; display: inline-flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 700; color: var(--violeta-texto); }
 
 /* ---------- 7. Movimento e preferências do sistema ---------- */
