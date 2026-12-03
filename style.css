@@ -166,7 +166,7 @@
   /* Linha do tempo (a escala de 1 h = 96 px e estas medidas ficam também em app.js, LT_*) */
   --lt-altura: 276px;
   --lt-trilho-y: 40px;               /* trilho acima do eixo de horas */
-  --lt-cartao: 116px;
+  --lt-cartao: 140px;
   --lt-cartao-a: 96px;
   --lt-folga: 56px;                  /* espaço da ligação entre o trilho e os cartões */
   --ltv-hora: 50px;                  /* lista vertical: coluna do horário */
@@ -224,6 +224,8 @@ input:focus-visible, textarea:focus-visible { outline: none; }
 input[type="search"] { -webkit-appearance: none; appearance: none; }
 input[type="search"]::-webkit-search-cancel-button { -webkit-appearance: none; }
 
+/* Toque e toque longo não deixam anel de foco (o anel do sistema aparece escuro); teclado continua com o violeta. */
+a:focus:not(:focus-visible), button:focus:not(:focus-visible), [tabindex]:focus:not(:focus-visible) { outline: none; }
 a:focus-visible, button:focus-visible, [tabindex]:focus-visible { outline: 2px solid var(--violeta); outline-offset: 2px; }
 
 svg { flex: none; }
@@ -724,7 +726,7 @@ body.com-sheet #palco { transform: translateY(12px) scale(0.92); border-radius: 
 .is-real .lt-bola { background: var(--violeta); box-shadow: 0 0 0 3px var(--cartao); }
 .lt-cartao {
   position: absolute; left: var(--esq); bottom: calc(var(--lt-trilho-y) + 4px + var(--lt-folga));
-  width: var(--lt-cartao); height: var(--lt-cartao-a); padding: 10px 11px; border-radius: var(--r-16); pointer-events: auto;
+  width: var(--lt-cartao); height: var(--lt-cartao-a); padding: 10px; border-radius: var(--r-16); pointer-events: auto;
   display: flex; flex-direction: column; justify-content: space-between; text-align: left;
   border: 1.5px dashed var(--tracejado); background: var(--cartao);
 }
@@ -732,46 +734,41 @@ body.com-sheet #palco { transform: translateY(12px) scale(0.92); border-radius: 
 .lt-cartao { -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; }
 /* Segurando: afunda devagar (o gesto é deliberado); soltar volta rápido pelo .press */
 .lt-cartao.is-segurando { transform: scale(0.94); transition: transform 480ms var(--ease-out); }
-.ltc-topo { display: flex; align-items: center; justify-content: space-between; gap: 4px; min-width: 0; }
+.ltc-topo { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: baseline; column-gap: 4px; width: 100%; min-width: 0; }
 .ltc-nome { font-size: 12px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 .ltc-hora { font-size: 11px; font-weight: 750; color: var(--texto-2); flex: none; }
 .ltc-kcal { font-size: 22px; line-height: 1; font-weight: 800; letter-spacing: -0.02em; }
 .ltc-kcal small { font-size: 11px; font-weight: 650; color: var(--texto-2); letter-spacing: 0; }
-.ltc-macros { display: flex; gap: 5px; font-size: 11px; font-weight: 750; }
-.ltc-macros .mi { gap: 2px; }
+.ltc-macros { display: flex; gap: 4px; width: 100%; min-width: 0; overflow: hidden; font-size: 11px; font-weight: 750; letter-spacing: -0.01em; }
+.ltc-macros .mi { gap: 1px; }
 
 /* Lista vertical das refeições do dia: horário à esquerda, trilho com bolinhas, cartão à direita */
 .ltv { display: flex; flex-direction: column; margin-top: 4px; }
-.ltv-item, .ltv-agora {
+.ltv-item {
   position: relative; display: grid; grid-template-columns: var(--ltv-hora) var(--ltv-ponto) minmax(0, 1fr);
   column-gap: 10px; align-items: start; padding: 5px 0;
 }
-.ltv-item::before, .ltv-agora::before {
+.ltv-item::before {
   content: ""; position: absolute; top: 0; bottom: 0; width: 2px; border-radius: 1px; background: var(--segmento);
   left: calc(var(--ltv-hora) + 10px + var(--ltv-ponto) / 2 - 1px);
 }
 .ltv > :first-child::before { top: calc(var(--ltv-ponto-y) + 5px); }
 .ltv > :last-child::before { bottom: auto; height: calc(var(--ltv-ponto-y) + 5px); }
 .ltv > :only-child::before { display: none; }
-.ltv-tempo { display: flex; flex-direction: column; align-items: flex-end; padding-top: calc(var(--ltv-ponto-y) - 12px); line-height: 1.15; }
-.ltv-hora { font-size: 15px; font-weight: 600; letter-spacing: -0.01em; color: var(--icone-suave); }
-.ltv-leg { font-size: 10px; font-weight: 650; letter-spacing: 0.02em; color: var(--icone-suave); }
-.is-real .ltv-hora { color: var(--texto); font-weight: 800; }
-.is-real .ltv-leg { color: var(--ok); }
+.ltv-tempo { display: flex; justify-content: flex-end; padding-top: calc(var(--ltv-ponto-y) - 10px); line-height: 20px; }
+.ltv-hora { font-size: 15px; font-weight: 650; letter-spacing: -0.01em; color: var(--texto-2); }
 .ltv-ponto {
   position: relative; z-index: 1; width: var(--ltv-ponto); height: var(--ltv-ponto); border-radius: 50%;
   margin-top: calc(var(--ltv-ponto-y) - var(--ltv-ponto) / 2);
   background: var(--fundo); box-shadow: inset 0 0 0 2px var(--tracejado), 0 0 0 3px var(--fundo);
 }
 .is-real .ltv-ponto { background: var(--violeta); box-shadow: 0 0 0 3px var(--fundo); }
-.is-agora .ltv-ponto { box-shadow: inset 0 0 0 2px var(--violeta), 0 0 0 3px var(--fundo); }
 .ltv-cartao { display: flex; align-items: stretch; min-width: 0; background: var(--cartao); border-radius: var(--r-20); box-shadow: var(--sombra-leve); }
 .ltv-corpo { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; padding: 12px 0 12px 14px; text-align: left; }
 .ltv-l1 { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
 .ltv-nome { font-size: 15px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 .ltv-kcal { margin-left: auto; flex: none; font-size: 17px; font-weight: 800; letter-spacing: -0.01em; }
 .ltv-kcal small { font-size: 11px; font-weight: 650; color: var(--texto-2); letter-spacing: 0; }
-.ltv-itens { font-size: 13px; font-weight: 550; color: var(--texto-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .ltv-macros { display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: 12px; font-weight: 750; letter-spacing: 0.01em; }
 .ltv-mais { width: 52px; flex: none; display: flex; align-items: center; justify-content: center; }
 .ltv-mais span { width: 34px; height: 34px; border-radius: 17px; background: var(--chip); display: flex; align-items: center; justify-content: center; }
@@ -780,26 +777,14 @@ body.com-sheet #palco { transform: translateY(12px) scale(0.92); border-radius: 
   background: transparent; box-shadow: none; border: 1.5px dashed var(--tracejado);
 }
 .ltv-cartao.is-vazia .ltv-nome { font-weight: 650; color: var(--texto-2); }
-.is-agora .ltv-cartao.is-vazia { border-color: var(--violeta); }
+.is-agora .ltv-cartao.is-vazia { border-color: var(--tracejado-2); }
 .is-agora .ltv-cartao.is-vazia .ltv-nome { color: var(--texto); font-weight: 700; }
 .ltv-add {
   margin-left: auto; flex: none; height: 34px; padding: 0 12px 0 10px; border-radius: 17px;
   display: inline-flex; align-items: center; gap: 4px; background: var(--texto); color: var(--branco); font-size: 13px; font-weight: 700;
 }
-.is-agora .ltv-add { background: var(--violeta); }
 .ltv-cartao, .ltv-corpo { -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; }
 .ltv-cartao.is-segurando { transform: scale(0.97); transition: transform 480ms var(--ease-out); }
-/* Agora: um ramo violeta sai do trilho até a etiqueta */
-.ltv-agora { padding: 3px 0; align-items: center; }
-.ltv-agora::after {
-  content: ""; position: absolute; top: 50%; right: 0; height: 2px; margin-top: -1px; border-radius: 1px; background: var(--violeta-ponto);
-  left: calc(var(--ltv-hora) + 10px + var(--ltv-ponto) / 2 - 1px);
-}
-.ltv-agora-pilula {
-  grid-column: 3; justify-self: start; position: relative; z-index: 1; height: 22px; padding: 0 8px; border-radius: 11px;
-  display: inline-flex; align-items: center; white-space: nowrap; background: var(--violeta); color: var(--branco);
-  font-size: 11px; font-weight: 750; letter-spacing: 0.01em; box-shadow: 0 0 0 3px var(--fundo);
-}
 
 /* Energia do dia: deslizar para os lados troca o dia (o gesto é tratado em app.js) */
 .cartao-energia { touch-action: pan-y; will-change: transform; }
@@ -962,6 +947,9 @@ body.com-sheet #palco { transform: translateY(12px) scale(0.92); border-radius: 
   background: var(--cartao); box-shadow: var(--sombra-item);
 }
 .ali[aria-pressed="true"] { box-shadow: var(--anel-item); }
+.ali:focus { outline: none; }
+.ali:focus-visible { outline: none; box-shadow: var(--anel-item); }
+.ali:active { background: var(--apertado); }
 .ali-texto { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
 .ali-nome { font-size: 15px; line-height: 1.3; font-weight: 650; color: var(--texto); }
 .ali-nome mark { background: none; color: var(--texto); font-weight: 800; }
@@ -1046,6 +1034,14 @@ body.com-sheet #palco { transform: translateY(12px) scale(0.92); border-radius: 
 .btn-confirmar .l1 { font-size: 16px; font-weight: 750; }
 .btn-confirmar .l2 { font-size: 11px; font-weight: 600; color: var(--branco-72); letter-spacing: 0.01em; }
 .btn-confirmar:disabled { opacity: 0.45; }
+.btn-confirmar .l2:empty { display: none; }
+/* Unidades: seta para tirar, quantidade no meio, seta para pôr */
+.un-passo { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 4px 0; }
+.un-passo .stepper-btn:disabled { opacity: 0.35; }
+.un-passo-centro { display: flex; align-items: baseline; justify-content: center; gap: 6px; min-width: 0; }
+.un-passo-centro .n { font-size: 40px; line-height: 1; font-weight: 800; letter-spacing: -0.04em; }
+.un-passo-centro .u { font-size: 18px; font-weight: 700; }
+.un-passo-centro .g { font-size: 14px; font-weight: 650; color: var(--texto-2); }
 
 /* 6e. Refeição */
 .total-refeicao .tr-topo { display: flex; align-items: flex-end; justify-content: space-between; gap: 12px; }

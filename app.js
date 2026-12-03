@@ -984,8 +984,7 @@ function barraMacroHTML(m, meta, valor) {
 
 function valorMacroHTML(meta, valor) {
   const alvo = fmt.int(num(meta.target_g) || 0);
-  const extra = meta.rule === 'max' && num(meta.high_g) !== null ? ` · máx. ${fmt.int(num(meta.high_g))}` : '';
-  return `${fmt.int(valor)} <span>/ ${alvo} g${extra}</span>`;
+  return `${fmt.int(valor)} <span>/ ${alvo} g</span>`;
 }
 
 function segmentadoHTML({ acao, opcoes, sel, rotulo, escuro = false }) {
@@ -1325,7 +1324,7 @@ const LT_DIAS = 30;               // quantos dias para trás dá para rolar
 const LT_ALTURA = 276;            // altura de cada dia
 const LT_TRILHO_Y = 40;           // trilho acima do eixo de horas
 const LT_FOLGA = 56;              // espaço da ligação entre o trilho e os cartões
-const LT_CARTAO = 116;            // largura do cartão de cada refeição
+const LT_CARTAO = 140;            // largura do cartão de cada refeição
 const LT_VAO = 8;                 // espaço mínimo entre cartões
 const lt = { programado: false, timer: 0 };
 
@@ -1461,58 +1460,45 @@ function montarLinhaDoTempo(el, rolagemAntes) {
 }
 
 /* ---------- Refeições do dia em linha do tempo vertical ----------
-   Todas as refeições do dia, em ordem de horário: forte = registrado (com kcal, alimentos e
-   macros), tracejado = horário sugerido, com "Adicionar". Hoje, uma etiqueta marca o agora.
-   Tocar abre a refeição (ou o sheet de adicionar); segurar muda o horário ou apaga. */
+   Todas as refeições do dia, na ordem dos horários sugeridos (à esquerda). Registrada = cartão
+   cheio com kcal e macros; sem alimentos = tracejado com "Adicionar". A refeição do horário
+   atual só fica com o tracejado mais forte. Tocar abre; segurar muda o horário ou apaga. */
 
 function refeicoesVerticalHTML(data) {
-  const ehHoje = data === R.hojeSP();
   const lista = refeicoesDoDia(data);
-  const atual = ehHoje ? refeicaoAgora(lista) : null;
+  const atual = data === R.hojeSP() ? refeicaoAgora(lista) : null;
   const linhas = lista.map((m) => {
     const itens = itensDaRefeicao(data, m.id);
-    const real = horaReal(itens);
-    const hora = real || m.default_time || null;
-    return { m, itens, real, hora, min: hora ? R.minutos(hora) : 24 * 60 + 1 };
+    const ordem = m.default_time || horaReal(itens);
+    return { m, itens, min: ordem ? R.minutos(ordem) : 24 * 60 + 1 };
   }).sort((a, b) => a.min - b.min);
   if (!linhas.length) return '';
 
-  let html = '';
-  let agoraFeito = !ehHoje;
-  const agoraMin = R.minutos(R.horaSP());
-  const marcaAgora = `<li class="ltv-agora" aria-hidden="true"><span class="ltv-agora-pilula num">agora ${R.horaSP()}</span></li>`;
-  linhas.forEach(({ m, itens, real, hora, min }) => {
-    if (!agoraFeito && min > agoraMin) { html += marcaAgora; agoraFeito = true; }
-    const ehAgora = atual && atual.id === m.id && !real;
+  const html = linhas.map(({ m, itens }) => {
     const nome = esc(m.name);
     const art = artigo(m.name);
-    const tempo = `<span class="ltv-tempo" aria-hidden="true"><span class="ltv-hora num">${hora || '—'}</span>
-      <span class="ltv-leg">${real ? 'registrado' : hora ? 'sugerido' : ''}</span></span>
+    const tempo = `<span class="ltv-tempo" aria-hidden="true"><span class="ltv-hora num">${m.default_time || ''}</span></span>
       <span class="ltv-ponto" aria-hidden="true"></span>`;
     if (!itens.length) {
-      const quando = hora ? `, horário sugerido ${hora}` : '';
-      html += `<li class="ltv-item${ehAgora ? ' is-agora' : ''}">${tempo}
+      const ehAgora = atual && atual.id === m.id;
+      return `<li class="ltv-item${ehAgora ? ' is-agora' : ''}">${tempo}
         <button type="button" class="ltv-cartao is-vazia press" data-acao="abrir-add" data-meal="${m.id}" data-data="${data}"
-          aria-label="Adicionar alimento ${art} ${esc(minuscula(m.name))}${quando}. Segure para mudar o horário.">
-          <span class="ltv-nome">${nome}</span>${ehAgora ? '<span class="tag-agora">agora</span>' : ''}
+          aria-label="Adicionar alimento ${art} ${esc(minuscula(m.name))}${m.default_time ? `, horário sugerido ${m.default_time}` : ''}. Segure para mudar o horário.">
+          <span class="ltv-nome">${nome}</span>
           <span class="ltv-add">${ic(P.mais, 15, 2.6)}Adicionar</span></button></li>`;
-      return;
     }
     const t = R.somarItens(itens);
-    const nomes = [...new Set(itens.map((e) => e.food_name || 'Alimento'))].map((n, i) => (i ? minuscula(n) : n)).join(', ');
-    html += `<li class="ltv-item is-real">${tempo}
+    return `<li class="ltv-item is-real">${tempo}
       <div class="ltv-cartao">
         <button type="button" class="ltv-corpo press" data-acao="abrir-refeicao" data-meal="${m.id}" data-data="${data}"
-          aria-label="${nome}, registrada às ${real}: ${fmt.int(t.kcal)} kcal, proteína ${fmt.int(t.p)} g, carboidrato ${fmt.int(t.c)} g, gordura ${fmt.int(t.g)} g. Segure para mudar o horário ou apagar.">
+          aria-label="${nome}, registrada às ${horaReal(itens)}: ${fmt.int(t.kcal)} kcal, proteína ${fmt.int(t.p)} g, carboidrato ${fmt.int(t.c)} g, gordura ${fmt.int(t.g)} g. Segure para mudar o horário ou apagar.">
           <span class="ltv-l1"><span class="ltv-nome">${nome}</span><span class="ltv-kcal num">${fmt.int(t.kcal)}<small> kcal</small></span></span>
-          <span class="ltv-itens">${esc(nomes)}</span>
           <span class="ltv-macros num">${macrosIcHTML(t, { int: true })}</span>
         </button>
         ${m.id !== OUTROS ? `<button type="button" class="ltv-mais press" data-acao="abrir-add" data-meal="${m.id}" data-data="${data}" aria-label="Adicionar alimento ${art} ${esc(minuscula(m.name))}"><span>${ic(P.mais, 18, 2.4)}</span></button>` : ''}
       </div></li>`;
-  });
-  if (!agoraFeito) html += marcaAgora;
-  return `<ol class="ltv" aria-label="Refeições do dia, em ordem de horário">${html}</ol>`;
+  }).join('');
+  return `<ol class="ltv" aria-label="Refeições do dia, na ordem dos horários sugeridos">${html}</ol>`;
 }
 
 /* ---------- Cartão de energia: deslizar troca o dia ----------
@@ -2074,11 +2060,13 @@ function renderAddPainel() {
           <span>=</span><input id="add-un-g" class="num" type="text" inputmode="decimal" placeholder="50" aria-label="Gramas de uma unidade" autocomplete="off">
           <span>g</span><button type="button" class="btn-mini press" data-acao="add-un-salvar">Salvar</button></div>`
       : '<button type="button" class="link-un press" data-acao="add-un-definir">+ Definir uma unidade (ex.: 1 fatia = 25 g)</button>');
+  // Unidades: só setas para tirar ou pôr uma (sempre inteiro). Gramas: a régua.
   const regua = emUn
-    ? reguaHTML('add-regua', { min: 0, max: 30, passo: 1, px: 56, maior: 1, rotuloCada: 1, valor: Math.round(g / un), rotulo: `Unidades de ${rotUn}, deslize para os lados`,
-      legenda: `Deslize para escolher quantas ${rotUn}`, unidade: rotUn, fmtRotulo: (v) => String(v),
-      bolha: (v) => `${fmt.int(v)} ${rotUn} · ${fmt.ate1(v * un)} g`,
-      onChange: (v) => { a.gramas = paraCampo(arred(v * un, 1)); $('#add-gramas').value = a.gramas; atualizarAddResultado(); } })
+    ? `<div class="un-passo" role="group" aria-label="Quantidade em ${rotUn}">
+        <button type="button" class="stepper-btn press" data-acao="add-un-passo" data-passo="-1" id="add-un-menos" aria-label="Uma ${rotUn} a menos">${ic(P.voltar, 22, 2.4)}</button>
+        <p class="un-passo-centro num" aria-live="polite"><span class="n" id="add-un-n"></span><span class="u">${rotUn}</span><span class="g" id="add-un-gt"></span></p>
+        <button type="button" class="stepper-btn press" data-acao="add-un-passo" data-passo="1" aria-label="Uma ${rotUn} a mais">${ic(P.avancar, 22, 2.4)}</button>
+      </div>`
     : reguaHTML('add-regua', { min: 0, max: 1000, passo: 1, px: 6, maior: 10, rotuloCada: 10, valor: g, rotulo: 'Gramas, deslize para os lados',
       legenda: 'Deslize para escolher as gramas', unidade: 'g', fmtRotulo: (v) => String(v), bolha: (v) => `${fmt.int(v)} g`,
       onChange: (v) => { a.gramas = paraCampo(v); $('#add-gramas').value = a.gramas; atualizarAddResultado(); } });
@@ -2102,14 +2090,14 @@ function renderAddPainel() {
     </div>
     ${unidades}
     ${regua}
-    <div class="sugestoes">${sugestoes.map(([v, t]) => `<button type="button" class="btn-sugestao press" data-acao="add-usar" data-g="${v}">${t}</button>`).join('')}</div>
+    ${emUn ? '' : `<div class="sugestoes">${sugestoes.map(([v, t]) => `<button type="button" class="btn-sugestao press" data-acao="add-usar" data-g="${v}">${t}</button>`).join('')}</div>`}
     <button type="button" class="btn-confirmar press" data-acao="add-confirmar" id="add-cta">
       <span class="l1" id="add-cta-l1">${a.editId ? 'Salvar' : 'Adicionar'}</span><span class="l2 num" id="add-delta"></span></button>
   </div>`;
   sheet.classList.add('com-painel');
   if (!jaAberto) { painel.getBoundingClientRect(); painel.classList.add('is-aberto'); }
   else if (!semMovimento()) $('.painel-conteudo', painel).animate([{ opacity: 0.4 }, { opacity: 1 }], { duration: 160, easing: 'ease-out' });
-  posicionarRegua('add-regua', emUn ? Math.round(g / un) : g);
+  if (!emUn) posicionarRegua('add-regua', g);
   atualizarAddResultado();
 }
 
@@ -2140,7 +2128,15 @@ function atualizarAddResultado() {
   const muda = v.kcal - (item ? R.macrosDoItem(item.grams, item).kcal : 0);
   const un = num(f.unit_g);
   const qtd = a.modo === 'un' && un ? `${fmt.int(Math.round(g / un))} ${f.unit_label || 'un'} (${fmt.ate1(g)} g)` : `${fmt.ate1(g)} g`;
-  $('#add-cta-l1').textContent = `${a.editId ? 'Salvar' : 'Adicionar'} ${qtd} · ${fmt.int(v.kcal)} kcal`;
+  if (a.modo === 'un' && un && $('#add-un-n')) {
+    const n = g / un;
+    $('#add-un-n').textContent = Math.abs(n - Math.round(n)) < 0.001 ? fmt.int(n) : fmt.ate1(n);
+    $('#add-un-gt').textContent = `${fmt.ate1(g)} g`;
+    $('#add-un-menos').disabled = n <= 1;
+  }
+  // Editando: só "Salvar", sem mais nada no botão.
+  if (a.editId) { $('#add-cta-l1').textContent = 'Salvar'; $('#add-delta').textContent = ''; $('#add-cta').disabled = !(g > 0); return; }
+  $('#add-cta-l1').textContent = `Adicionar ${qtd} · ${fmt.int(v.kcal)} kcal`;
   $('#add-delta').textContent = `${meal ? curto(meal.name) : nomeRefeicao(a.mealId)} ${fmt.int(antesMeal)} → ${fmt.int(antesMeal + muda)} · dia ${fmt.int(dia + muda)} de ${fmt.int(metaKcalEm(a.data))} kcal`;
   $('#add-cta').disabled = !(g > 0);
 }
@@ -2218,17 +2214,29 @@ function atualizarBolha(id, v) {
 }
 
 function ligarReguas() {
-  const deUsuario = (e) => {
+  // Rolagem com o dedo em cima é sempre do usuário. Só a rolagem feita pelo app (posicionarRegua)
+  // fica de fora, e só até ela parar; o encaixe no tracinho espera o dedo sair, senão brigava
+  // com o dedo parado e travava o valor.
+  let tocando = null;   // id da régua sob o dedo
+  const comecar = (e) => {
     const rol = e.target.closest && e.target.closest('.rp-rolagem');
-    if (rol && REGUAS[rol.id]) REGUAS[rol.id].prog = false;
+    if (!rol || !REGUAS[rol.id]) return;
+    REGUAS[rol.id].prog = false;
+    if (e.type !== 'wheel') tocando = rol.id;
   };
-  document.addEventListener('pointerdown', deUsuario, true);
-  document.addEventListener('touchstart', deUsuario, { capture: true, passive: true });
-  document.addEventListener('wheel', deUsuario, { capture: true, passive: true });
+  const soltar = () => { tocando = null; };
+  document.addEventListener('pointerdown', comecar, true);
+  document.addEventListener('touchstart', comecar, { capture: true, passive: true });
+  document.addEventListener('wheel', comecar, { capture: true, passive: true });
+  // pointercancel não entra: no toque ele chega assim que a rolagem nativa assume.
+  document.addEventListener('pointerup', (e) => { if (e.pointerType !== 'touch') soltar(); }, true);
+  document.addEventListener('touchend', soltar, { capture: true, passive: true });
+  document.addEventListener('touchcancel', soltar, { capture: true, passive: true });
   document.addEventListener('scroll', (e) => {
     const rol = e.target;
     const r = rol && rol.id && REGUAS[rol.id];
     if (!r || !rol.classList || !rol.classList.contains('rp-rolagem')) return;
+    if (tocando === rol.id) r.prog = false;
     const idx = Math.round(rol.scrollLeft / r.px);
     if (!r.prog && idx !== r.ultimo) {
       r.ultimo = idx;
@@ -2240,9 +2248,11 @@ function ligarReguas() {
       if (idx % (r.maior * (r.vibrarCada || 1)) === 0) vibrar(4);   // só nos tracinhos maiores
     }
     clearTimeout(r.timer);
-    r.timer = setTimeout(() => {   // parou: encaixa no tracinho
-      const alvo = Math.round(rol.scrollLeft / r.px) * r.px;
-      if (Math.abs(rol.scrollLeft - alvo) > 0.5) { r.prog = true; rol.scrollTo({ left: alvo, behavior: 'smooth' }); }
+    r.timer = setTimeout(function parou() {
+      if (tocando === rol.id) { r.timer = setTimeout(parou, 120); return; }   // dedo parado em cima: espera
+      r.prog = false;   // a rolagem, do app ou do usuário, terminou
+      const alvo = Math.round(rol.scrollLeft / r.px) * r.px;   // encaixa no tracinho (mesmo valor, sem onChange)
+      if (Math.abs(rol.scrollLeft - alvo) > 0.5) rol.scrollTo({ left: alvo, behavior: 'smooth' });
     }, 120);
   }, { capture: true, passive: true });   // scroll não borbulha: escuta na captura
   document.addEventListener('keydown', (e) => {
@@ -4504,6 +4514,17 @@ const ACOES = {
     $('#add-gramas').value = estado.add.gramas;
     atualizarAddResultado();
     posicionarRegua('add-regua', valorReguaAdd(g), true);
+  },
+  'add-un-passo': (el) => {
+    const a = estado.add;
+    const f = alimentoDoAdd();
+    const un = f && num(f.unit_g);
+    if (!un) return;
+    const n = Math.max(1, Math.min(99, Math.round((num(a.gramas) || 0) / un) + Number(el.dataset.passo)));
+    a.gramas = paraCampo(arred(n * un, 1));
+    $('#add-gramas').value = a.gramas;
+    atualizarAddResultado();
+    vibrar(5);
   },
   'add-modo': (el) => { estado.add.modo = el.dataset.modo; renderAddPainel(); vibrar(5); },
   'add-un-definir': () => { estado.add.definindoUn = true; renderAddPainel(); const i = $('#add-un-g'); if (i) i.focus(); },
