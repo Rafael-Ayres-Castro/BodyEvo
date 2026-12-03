@@ -1698,11 +1698,11 @@ function ltDiaHTML(iso, hoje, sel, idx = 0) {
   }).join('');
 
   // Intervalos no trilho: quanto tempo passou entre uma refeição e a seguinte.
-  const intervalo = (x1, x2, min, cls, rot) => (x2 - x1 >= LT_INTERVALO_MIN
-    ? `<span class="lt-intervalo num${cls}" style="left:${((x1 + x2) / 2).toFixed(1)}px" aria-label="${rot}">${duracaoCurta(min)}</span>` : '');
+  const intervalo = (x1, x2, min, rot) => (x2 - x1 >= LT_INTERVALO_MIN
+    ? `<span class="lt-intervalo num" style="left:${((x1 + x2) / 2).toFixed(1)}px" aria-label="${rot}">${duracaoCurta(min)}</span>` : '');
   let intervalos = pontos.slice(1).map((p, i) => {
     const min = R.minutos(p.hora) - R.minutos(pontos[i].hora);
-    return intervalo(pontos[i].x, p.x, min, '', `${duracaoLonga(min)} entre ${esc(pontos[i].m.name)} e ${esc(p.m.name)}`);
+    return intervalo(pontos[i].x, p.x, min, `${duracaoLonga(min)} entre ${esc(pontos[i].m.name)} e ${esc(p.m.name)}`);
   }).join('');
 
   let horas = '';
@@ -1713,15 +1713,11 @@ function ltDiaHTML(iso, hoje, sel, idx = 0) {
   if (ehHoje) {
     const x = ltX(R.minutos(R.horaSP()));
     agora = `<span class="lt-feito" style="transform:scaleX(${(x / LT_DIA_PX).toFixed(4)})"></span>`;
-    // Tempo desde a última refeição: no trilho, entre ela e o agora; sem espaço (ou se foi
-    // noutro dia), vai junto da etiqueta do agora.
+    // Tempo desde a última refeição: logo acima do trilho, em cima da etiqueta do agora.
     const desde = minutosDesdeUltima(hoje);
-    const ant = pontos.filter((p) => p.x <= x + 0.5).pop();
     const rot = desde === null ? '' : `${duracaoLonga(desde)} desde a última refeição`;
-    const noTrilho = desde !== null && ant ? intervalo(ant.x, x, desde, ' is-desde', rot) : '';
-    intervalos += noTrilho;
-    const extra = desde !== null && !noTrilho ? ` · ${duracaoCurta(desde)} sem comer` : '';
-    agoraEixo = `<span class="lt-agora num" style="left:${x.toFixed(1)}px"${rot ? ` aria-label="Agora, ${R.horaSP()}. ${rot}"` : ''}>agora ${R.horaSP()}${extra}</span>`;
+    agoraEixo = `<span class="lt-agora num" style="left:${x.toFixed(1)}px"${rot ? ` aria-label="Agora, ${R.horaSP()}. ${rot}"` : ''}>agora ${R.horaSP()}</span>`;
+    if (desde !== null) intervalos += `<span class="lt-desde num" style="left:${Math.max(60, x).toFixed(1)}px" aria-hidden="true">${duracaoCurta(desde)} sem comer</span>`;
   }
   const svg = `<svg class="lt-ligacoes" width="${LT_DIA_PX}" height="${LT_ALTURA}" viewBox="0 0 ${LT_DIA_PX} ${LT_ALTURA}" aria-hidden="true">${ligacoes}</svg>`;
   const tot = totaisDo(iso);

@@ -175,6 +175,7 @@
   --lt-cartao-a: 96px;
   --lt-folga: 56px;                  /* espaço da ligação entre o trilho e os cartões */
   --lt-intervalo-a: 18px;            /* etiqueta do intervalo entre refeições, sobre o trilho */
+  --lt-desde-y: 7px;                 /* vão entre o trilho e o "sem comer" em cima do agora */
   --lt-pular: 34px;                  /* setas laterais: refeição anterior / próxima */
   --ltv-hora: 50px;                  /* lista vertical: coluna do horário */
   --ltv-ponto: 12px;                 /* e a bolinha no trilho */
@@ -736,7 +737,12 @@ body.com-sheet #palco { transform: translateY(12px) scale(0.92); border-radius: 
   height: var(--lt-intervalo-a); padding: 0 7px; border-radius: calc(var(--lt-intervalo-a) / 2);
   display: inline-flex; align-items: center; white-space: nowrap; background: var(--cartao); color: var(--texto-2);
   font-size: 11px; font-weight: 750; letter-spacing: 0.01em; box-shadow: inset 0 0 0 1px var(--linha), 0 0 0 3px var(--cartao); }
-.lt-intervalo.is-desde { background: var(--violeta-fundo); color: var(--violeta-texto); box-shadow: inset 0 0 0 1px var(--violeta-borda), 0 0 0 3px var(--cartao); }
+/* Tempo desde a última refeição: em cima do agora, logo acima do trilho */
+.lt-desde { position: absolute; z-index: 1; bottom: calc(var(--lt-trilho-y) + 4px + var(--lt-desde-y)); transform: translateX(-50%);
+  height: var(--lt-intervalo-a); padding: 0 8px; border-radius: calc(var(--lt-intervalo-a) / 2);
+  display: inline-flex; align-items: center; white-space: nowrap; background: var(--violeta-fundo); color: var(--violeta-texto);
+  font-size: 11px; font-weight: 750; letter-spacing: 0.01em; box-shadow: inset 0 0 0 1px var(--violeta-borda), 0 0 0 3px var(--cartao); }
+.lt-desde::after { content: ""; position: absolute; left: 50%; top: 100%; width: 2px; height: var(--lt-desde-y); margin-left: -1px; border-radius: 1px; background: var(--violeta); }
 .lt-agora::before { content: ""; position: absolute; left: 50%; top: -13px; width: 2px; height: 9px; margin-left: -1px; border-radius: 1px; background: var(--violeta); }
 
 /* Refeições: uma fileira de cartões; a ligação em cotovelo aponta o horário exato no trilho */
