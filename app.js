@@ -1559,10 +1559,11 @@ function renderHoje() {
         <div class="energia-titulo"><span class="icone-32 icone-kcal">${ic(P.fogo, 18)}</span>
           <h2 id="energia-h" class="h2-16">${ehHoje ? 'Energia de hoje' : `${DIAS_CURTOS[partesData(data).dow]}, ${diaMes(data)}`}</h2></div>
         <div class="energia-nav">
-          <button type="button" class="btn-seta press hit" data-acao="dia-passo" data-passo="-1" aria-label="Dia anterior">${ic(P.voltar, 16, 2.4)}</button>
           ${ehHoje ? '' : '<button type="button" class="btn-chip press hit" data-acao="dia-hoje">Hoje</button>'}
-          <button type="button" class="btn-seta press hit" data-acao="dia-passo" data-passo="1" aria-label="Próximo dia"${ehHoje ? ' disabled' : ''}>${ic(P.avancar, 16, 2.4)}</button>
-          <button type="button" class="btn-chip press hit" data-acao="ir" data-tela="metas">Metas</button>
+          <div class="nav-dia" role="group" aria-label="Trocar o dia">
+            <button type="button" class="nav-dia-btn" data-acao="dia-passo" data-passo="-1" aria-label="Dia anterior">${ic(P.voltar, 16, 2.4)}</button>
+            <button type="button" class="nav-dia-btn" data-acao="dia-passo" data-passo="1" aria-label="Próximo dia"${ehHoje ? ' disabled' : ''}>${ic(P.avancar, 16, 2.4)}</button>
+          </div>
         </div>
       </div>
       <div class="energia-corpo">
@@ -1577,9 +1578,12 @@ function renderHoje() {
         </div>
         ${anelHTML({ pct, rotulo: `${pct}% da meta de calorias`, centro: `<span class="anel-pct num">${pct}%</span><span class="anel-sub">da meta</span>` })}
       </div>
-      <div class="macros">${macros}</div>
+      <div class="macros">
+        <div class="macros-topo"><span class="rotulo-12">Macros</span>
+          <button type="button" class="link link-13 hit" data-acao="ir" data-tela="metas">Metas${ic(P.avancar, 13, 2.6)}</button></div>
+        ${macros}</div>
       ${alerta}
-      <p class="dica">${ic(P.alvo, 18)}<span>${dica}</span></p>
+      <p class="dica dica-leve">${ic(P.alvo, 18)}<span>${dica}</span></p>
     </section>
 
     <div class="secao-titulo"><h2 class="h2-20">Refeições</h2>
@@ -1588,18 +1592,20 @@ function renderHoje() {
     ${refeicoesVerticalHTML(data)}
     <button type="button" class="btn-fantasma press" data-acao="editar-refeicoes">${ic(P.mais, 18, 2)}${dietaHoje ? 'Refeição extra ou editar as refeições do plano' : 'Criar um plano com as suas refeições'}</button>
 
-    <button type="button" class="cartao-linha press mt4" data-acao="abrir-peso">
-      <span class="icone-40 icone-violeta">${ic(P.balanca, 20)}</span>
-      <span class="cl-texto"><span class="peso-linha"><span class="cl-titulo">${ehHoje ? 'Peso hoje' : 'Peso do dia'}</span>
-        <span class="peso-valor num">${peso !== undefined ? fmt.d1(peso) + ' kg' : '—'}</span></span>
-        <span class="cl-sub num">${subPeso}</span></span>
-      ${chipSt}
-    </button>
     ${checkin}
-    <button type="button" class="cartao-linha press hov" data-acao="abrir-resumo">
-      <span class="icone-40 icone-neutro">${ic(P.lua, 20)}</span>
-      <span class="cl-texto"><span class="cl-titulo">Fechar o dia</span><span class="cl-sub">${subFechar}</span></span>
-      ${ic(P.avancar, 20, 2)}</button>`;
+    <div class="grupo-hoje mt4">
+      <button type="button" class="linha-hoje" data-acao="abrir-peso">
+        <span class="icone-40 icone-violeta">${ic(P.balanca, 20)}</span>
+        <span class="cl-texto"><span class="peso-linha"><span class="cl-titulo">${ehHoje ? 'Peso hoje' : 'Peso do dia'}</span>
+          <span class="peso-valor num">${peso !== undefined ? fmt.d1(peso) + ' kg' : '—'}</span></span>
+          <span class="cl-sub num">${subPeso}</span></span>
+        ${chipSt}<span class="chevron">${ic(P.avancar, 18, 2.2)}</span>
+      </button>
+      <button type="button" class="linha-hoje" data-acao="abrir-resumo">
+        <span class="icone-40 icone-neutro">${ic(P.lua, 20)}</span>
+        <span class="cl-texto"><span class="cl-titulo">Fechar o dia</span><span class="cl-sub">${subFechar}</span></span>
+        <span class="chevron">${ic(P.avancar, 18, 2.2)}</span></button>
+    </div>`;
   el.dataset.data = data;
   montarLinhaDoTempo(el, rolagemAntes);
   atualizarSync();
@@ -1619,7 +1625,7 @@ function planoHojeHTML(data, d) {
     return `<button type="button" class="seletor-vazio press" data-acao="${tem ? 'seletor-abrir' : 'dieta-nova'}"${tem ? ' aria-haspopup="menu" aria-expanded="false"' : ''}>
       <span class="icone-32 icone-violeta">${ic(P.bandeira, 18)}</span>
       <span class="cl-texto"><span class="dp-titulo">${ehHoje ? 'Nenhum plano em andamento' : 'Sem plano neste dia'}</span>
-        <span class="cl-sub">${tem ? 'Toque para começar um plano ou criar outro' : 'Um plano tem início, fim, objetivo, metas e refeições'}</span></span>
+        <span class="cl-sub">${tem ? 'Toque para escolher ou criar um plano' : 'Início, fim, metas e refeições'}</span></span>
       ${ic(tem ? P.trocar : P.mais, 18, 2.4)}</button>`;
   }
   const { n, total } = diaDoPlano(d, data);
@@ -5270,10 +5276,50 @@ function mostrar(tela, { animar = true } = {}) {
   });
 
   entrando.scrollTop = voltando || entreAbas ? (rolagens[tela] || 0) : 0;
+  atualizarNav(entrando);
 
   if (!saindo || saindo === entrando) return;
   if (animar && !entreAbas) animarTroca(saindo, entrando, voltando, posicoes);
   else saindo.hidden = true;
+}
+
+/* ---------- Barra compacta (título grande que vira barra, como no iOS) ----------
+   No topo, a tela mostra o título grande sobre o fundo. Quando ele passa por baixo da barra,
+   o material translúcido acende e o título aparece pequeno no centro. Nas telas empilhadas,
+   os botões do topo (voltar, ações) ficam presos na barra (.barra-topo é sticky). */
+
+function ligarNavCompacta() {
+  $$('.view').forEach((v) => {
+    if (v.dataset.view === 'login') return;
+    const nav = document.createElement('div');
+    nav.className = 'nav-compacta';
+    nav.setAttribute('aria-hidden', 'true');
+    nav.innerHTML = '<span class="nav-titulo"></span>';
+    v.prepend(nav);
+    v.addEventListener('scroll', () => atualizarNav(v), { passive: true });
+  });
+}
+
+function atualizarNav(v) {
+  const nav = v && v.firstElementChild;
+  if (!nav || !nav.classList.contains('nav-compacta')) return;
+  const t = $('.cabecalho .titulo', v);
+  // Passou quando a base do título grande entra por baixo da barra.
+  const rolada = t ? t.getBoundingClientRect().bottom < nav.getBoundingClientRect().bottom : v.scrollTop > 8;
+  if (rolada && t && !v.classList.contains('is-rolada')) {
+    nav.firstChild.textContent = t.textContent;
+    // O título fica centrado no espaço que os botões do topo deixam livre (some se não couber).
+    const bt = $('.barra-topo', v);
+    if (bt && bt.children.length) {
+      const n = nav.getBoundingClientRect();
+      const esq = bt.firstElementChild.getBoundingClientRect().right - n.left;
+      const dir = bt.children.length > 1 ? n.right - bt.lastElementChild.getBoundingClientRect().left : 0;
+      const lado = Math.round(Math.max(esq, dir) + 12);
+      nav.style.setProperty('--nav-lado', `${lado}px`);
+      if (n.width - 2 * lado < 96) nav.firstChild.textContent = '';
+    }
+  }
+  v.classList.toggle('is-rolada', rolada);
 }
 
 /* Como no iOS: avançar entra pela direita e voltar sai por onde entrou.
@@ -5491,6 +5537,7 @@ function verificarResumoAutomatico() {
 function renderTelaAtual() {
   const f = RENDER[estado.tela];
   if (f) f();
+  atualizarNav($(`.view[data-view="${estado.tela}"]`));
 }
 
 /* Dados novos do servidor: redesenha, menos uma tela em que você está digitando. */
@@ -5909,6 +5956,7 @@ function ligarEventos() {
   ['#sheet-peso', '#sheet-add', '#sheet-editor'].forEach((s) => ligarArraste($(s)));
   ligarDeslizarItens();
   ligarDeslizarEnergia();
+  ligarNavCompacta();
   ligarReguas();
   ligarSegurarCartoes();
   if (window.visualViewport) {
