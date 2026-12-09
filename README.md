@@ -82,6 +82,7 @@ O GitHub Pages não roda Python. A `api/` fica no **Render**, no plano gratuito 
    - `SUPABASE_URL` e `SUPABASE_SERVICE_ROLE_KEY`: a chave **service-role** fica **só** aqui.
    - `RUMO_USER_ID`: seu UID, em Supabase › Authentication › Users.
    - `GARMIN_API_KEY`: gere a chave pessoal em *Garmin Connect › Configurações › Personal API Token* (`connect.garmin.com/app/settings/personalApiToken`). A chave aparece uma vez só; ela vence em 30, 90 ou 180 dias, ou em 1 ano.
+   - `TOKEN_ENCRYPTION_KEY` (opcional, o mesmo esquema do JustRun): chave Fernet; pode ser **a mesma do JustRun**. Com ela, a `GARMIN_API_KEY` pode ser cadastrada cifrada (`python ferramentas/cifrar_chave_garmin.py` gera o texto `gAAAAA…`) e o token de 24 h vai cifrado para o `api_state`.
    - `VAPID_PRIVATE_KEY` e `INTERNAL_TOKEN`: **já gerados** em `api/.env`, que fica fora do git. Copie de lá. A chave VAPID pública correspondente já está em `app.js`.
    - `VAPID_SUBJECT`: `mailto:` com o seu e-mail.
 3. Copie a URL do serviço (ex.: `https://rumo-api.onrender.com`) para `API_URL` em `app.js` e aumente a `VERSAO` do `sw.js`.
@@ -101,11 +102,14 @@ cd api && python3 -m venv .venv && . .venv/bin/activate
 pip install -r requirements.txt
 set -a; . ./.env; set +a
 uvicorn main:app --reload --port 8001
+python garmin.py 2026-12-08   # só consulta o Garmin, sem gravar: confere a chave
 ```
 
 Endpoints do Garmin usados, conferidos no Swagger oficial e no [cliente Python da Garmin](https://github.com/garmin/connect-personal-api-python):
 - `POST /personalapitoken-service/personal-api/personal-api-key/token` com `Authorization: ApiKey …`, que devolve um JWT válido por 24 h;
 - `GET /usersummary-service/usersummary/daily?calendarDate=AAAA-MM-DD`, de onde saem `totalKilocalories`, `activeKilocalories`, `bmrKilocalories` e `lastSyncTimestampGMT`.
+
+O botão **Atualizar** (na caixa "Gastas" do Hoje, na folha do Peso e em Ajustes) chama `POST /garmin/sync`, que busca o total do dia até a última sincronização do relógio. Erros: chave ausente ou recusada → 422; Garmin fora do ar ou pedindo pausa → 503; o app mostra a mensagem.
 
 ## 5. Notificações no iPhone
 

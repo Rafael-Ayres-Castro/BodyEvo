@@ -863,6 +863,16 @@ body.com-sheet #palco { transform: translateY(12px) scale(0.92); border-radius: 
 .btn-seta { width: 32px; height: 32px; border-radius: 16px; background: var(--chip); color: var(--texto-5); display: flex; align-items: center; justify-content: center; }
 .btn-seta:disabled { opacity: 0.35; }
 /* Dia anterior / próximo num controle só, como no Calendário */
+/* Atualizar o gasto pelo Garmin, ao lado das setas do dia (mesma altura da pílula). */
+.mini-atualizar {
+  position: relative; width: 32px; height: 32px; border-radius: 16px; flex: none; margin-right: 2px;
+  display: flex; align-items: center; justify-content: center;
+  background: var(--azul-fundo); color: var(--azul-icone);
+}
+.mini-atualizar::after { content: ""; position: absolute; inset: -6px -3px; }
+.mini-atualizar svg { transition: transform var(--t-valor) var(--ease-out); }
+.garmin-buscando .mini-atualizar svg, .garmin-buscando .btn-atualizar svg { animation: girar 900ms linear infinite; }
+@keyframes girar { from { rotate: 0deg; } to { rotate: 360deg; } }
 .nav-dia { display: flex; height: 32px; border-radius: 16px; background: var(--chip); color: var(--texto-5); }
 .nav-dia-btn { position: relative; width: 38px; display: flex; align-items: center; justify-content: center; border-radius: 16px; transition: background-color 120ms ease, opacity 200ms ease; }
 .nav-dia-btn::after { content: ""; position: absolute; inset: -6px 0; }
@@ -1626,7 +1636,8 @@ body.com-sheet #palco { transform: translateY(12px) scale(0.92); border-radius: 
   .painel.is-aberto { opacity: 1; transition: opacity 200ms ease, visibility 0s; }
   .ali-check { transition: none; }
   .press:active { transform: none; }
-  .anel-arco, .barra-fill, .regua-marcador, .seg-ind, .chave::before, .item-linha, .btn-atualizar svg { transition: none; }
+  .anel-arco, .barra-fill, .regua-marcador, .seg-ind, .chave::before, .item-linha, .btn-atualizar svg, .mini-atualizar svg { transition: none; }
+  .garmin-buscando .mini-atualizar svg, .garmin-buscando .btn-atualizar svg { animation: none; }
   #palco { transition: none; }
   body.com-sheet #palco { transform: none; border-radius: 0; }
   .sheet { transform: none; opacity: 0; transition: opacity 200ms ease; }

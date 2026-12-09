@@ -68,6 +68,10 @@ def _dias_para_sincronizar(dia: date | None) -> list[date]:
 async def _sincronizar(user_id: str, dia: date | None) -> dict:
     try:
         feitos = [r for d in _dias_para_sincronizar(dia) if (r := await garmin.sincronizar_dia(user_id, d))]
+    except garmin.ChaveRecusada as e:      # 422, e não 401: não derruba a sessão do app (como no JustRun)
+        raise HTTPException(422, str(e)) from e
+    except garmin.GarminIndisponivel as e:
+        raise HTTPException(503, str(e)) from e
     except garmin.GarminErro as e:
         raise HTTPException(502, str(e)) from e
     return {"sincronizados": feitos}

@@ -165,7 +165,13 @@ async function chamarApi(caminho, corpo) {
       body: JSON.stringify(corpo || {}),
       signal: ctrl.signal,
     });
-    if (!r.ok) throw new Error('HTTP ' + r.status);
+    if (!r.ok) {
+      // A api/ manda o motivo em "detail" (ex.: chave do Garmin recusada → 422).
+      const corpoErro = await r.json().catch(() => ({}));
+      const e = new Error(typeof corpoErro.detail === 'string' ? corpoErro.detail : 'HTTP ' + r.status);
+      e.status = r.status;
+      throw e;
+    }
     return await r.json().catch(() => ({}));
   } finally {
     clearTimeout(timer);
@@ -1474,6 +1480,8 @@ function renderHoje() {
   // Gasto: Garmin, manual ou pendente (fallback das 21:30)
   const pedirManual = ehHoje && cache.settings.manual_burn_fallback && gasto === null
     && R.minutos(R.horaSP()) >= R.minutos('21:30');
+  // Atualizar pelo Garmin: hoje ou ontem (o total de ontem só fecha depois da meia-noite), sem valor manual.
+  const mostrarAtualizar = data >= R.somarDias(hoje, -1) && !(log && log.burned_source === 'manual');
   let caixaGasto;
   if (gasto !== null && log.burned_source === 'manual') {
     caixaGasto = `<span class="rotulo-12"><span class="ponto cinza" aria-hidden="true"></span>Manual</span><span class="valor num">${fmt.int(gasto)} <small>gastas</small></span>`;
@@ -1560,6 +1568,7 @@ function renderHoje() {
           <h2 id="energia-h" class="h2-16">${ehHoje ? 'Energia de hoje' : `${DIAS_CURTOS[partesData(data).dow]}, ${diaMes(data)}`}</h2></div>
         <div class="energia-nav">
           ${ehHoje ? '' : '<button type="button" class="btn-chip press hit" data-acao="dia-hoje">Hoje</button>'}
+          ${mostrarAtualizar ? `<button type="button" class="mini-atualizar press" data-acao="garmin-atualizar" aria-label="Atualizar calorias gastas pelo Garmin">${ic(P.atualizar, 16, 2.2, ` style="transform: rotate(${estado.giro}deg)"`)}</button>` : ''}
           <div class="nav-dia" role="group" aria-label="Trocar o dia">
             <button type="button" class="nav-dia-btn" data-acao="dia-passo" data-passo="-1" aria-label="Dia anterior">${ic(P.voltar, 16, 2.4)}</button>
             <button type="button" class="nav-dia-btn" data-acao="dia-passo" data-passo="1" aria-label="Próximo dia"${ehHoje ? ' disabled' : ''}>${ic(P.avancar, 16, 2.4)}</button>
@@ -2290,22 +2299,36 @@ function salvarPeso() {
   renderTelaAtual();
 }
 
+let garminBuscando = false;
+
+/** Busca no Garmin o gasto do dia até a última sincronização do relógio (botão "Atualizar"). */
 async function atualizarGarmin() {
+  if (garminBuscando) return;
   estado.giro += 360;
-  $$('.btn-atualizar svg').forEach((s) => { s.style.transform = `rotate(${estado.giro}deg)`; });
+  $$('.btn-atualizar svg, .mini-atualizar svg').forEach((s) => { s.style.transform = `rotate(${estado.giro}deg)`; });
   if (MODO_LOCAL || !API_URL) { aviso('A sincronização com o Garmin precisa da api/ publicada (veja o README).', { duracao: 6000 }); return; }
   if (!navigator.onLine) { aviso('Sem conexão. O valor manual continua funcionando.'); return; }
-  const data = estado.peso ? estado.peso.data : R.hojeSP();
+  const pesoAberto = sheetAtual === $('#sheet-peso') && estado.peso;
+  const data = pesoAberto ? estado.peso.data : (estado.tela === 'hoje' ? estado.data : R.hojeSP());
+  garminBuscando = true;
+  document.body.classList.add('garmin-buscando');
   aviso('Buscando no Garmin…', { duracao: 60000 });
   try {
     await chamarApi('/garmin/sync', { date: data });
     await processarFila();
     await baixarDoServidor({ forcar: true });
     if (sheetAtual === $('#sheet-peso')) renderPeso();
+    else renderTelaAtual();
     const log = logDo(data);
-    aviso(log && log.garmin_synced_at ? `Garmin atualizado às ${horaDe(log.garmin_synced_at)}` : 'O Garmin ainda não tem dados deste dia.');
+    if (!log || !log.garmin_synced_at) aviso('O Garmin ainda não tem dados deste dia.');
+    else if (log.burned_source === 'manual') aviso(`Garmin: ${fmt.int(garminTotal(log))} kcal até ${horaDe(log.garmin_synced_at)}. O valor manual continua valendo.`, { duracao: 6000 });
+    else aviso(`${fmt.int(garminTotal(log))} kcal gastas até ${horaDe(log.garmin_synced_at)}, a última sincronização do relógio`, { duracao: 5000 });
   } catch (e) {
-    aviso('Não deu para falar com o Garmin agora. O valor manual continua funcionando.', { duracao: 6000 });
+    const motivo = e && (e.status === 422 || e.status === 503) ? e.message : 'Não deu para falar com o Garmin agora.';
+    aviso(`${motivo} O valor manual continua funcionando.`, { duracao: 7000 });
+  } finally {
+    garminBuscando = false;
+    document.body.classList.remove('garmin-buscando');
   }
 }
 

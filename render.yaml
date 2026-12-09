@@ -20,7 +20,9 @@ services:
         sync: false
       - key: RUMO_USER_ID
         sync: false
-      - key: GARMIN_API_KEY
+      - key: GARMIN_API_KEY          # em texto puro ou cifrada (gAAAAA…), como no JustRun
+        sync: false
+      - key: TOKEN_ENCRYPTION_KEY    # Fernet; a mesma do JustRun serve
         sync: false
       - key: VAPID_PRIVATE_KEY
         sync: false
