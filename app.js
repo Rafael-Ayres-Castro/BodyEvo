@@ -24,7 +24,7 @@ const R = (typeof REGRAS !== 'undefined') ? REGRAS : window.REGRAS;
 
 const SUPABASE_URL = 'https://icqwjsnirrxbgzojfjag.supabase.co';
 const SUPABASE_KEY = 'sb_publishable_IScOrD6nNJzUTSDmrUk2_Q_wj728kfK';   // chave publishable, pública por natureza
-const API_URL = '';        // api/ (Garmin e push), ex.: 'https://rumo-api.onrender.com'
+const API_URL = 'https://rumo-api-cnp3.onrender.com';        // api/ (Garmin e push), ex.: 'https://rumo-api.onrender.com'
 const VAPID_PUBLICA = 'BIEoDcQTzNEX-bOTGHb1kGu3EnT3JVJ7w--1lIIVDabhODo-MAxihrT6hvinLo6850dbxqc6wK03vKFjVj5FFAM';
 
 const MODO_LOCAL = !SUPABASE_URL || !SUPABASE_KEY;
