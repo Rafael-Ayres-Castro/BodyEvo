@@ -34,6 +34,8 @@ RESUMO_PATH = "/usersummary-service/usersummary/daily"
 JANELA_RENOVACAO = 60 * 60   # renova o token quando falta menos de 1 h (como o cliente oficial)
 
 _memoria: dict[str, Any] = {}   # token desta execução: evita ler o api_state a cada pedido
+PAUSA_MINIMA = 5 * 60            # depois de um 429, não chama o Garmin por pelo menos 5 min
+_pausa_ate = 0.0                 # insistir durante a pausa só alonga o bloqueio
 
 
 class GarminErro(Exception):
@@ -100,8 +102,8 @@ async def _guardar_token(token: str, expira: float) -> None:
         valor["access_token"] = token
     try:
         await supa.gravar_estado("garmin_token", valor)
-    except Exception:
-        pass
+    except Exception as e:   # sem guardar, cada reinício da api/ pede um token novo ao Garmin
+        print(f"[garmin] não deu para guardar o token em api_state: {e!r}", flush=True)
 
 
 async def obter_token(forcar: bool = False) -> str:
@@ -113,6 +115,8 @@ async def obter_token(forcar: bool = False) -> str:
         if _valido(salvo):
             _memoria.update(salvo)
             return salvo["access_token"]
+    _checar_pausa()
+    print("[garmin] pedindo token novo", flush=True)
     try:
         async with httpx.AsyncClient(timeout=30) as c:
             r = await c.post(BASE_URL + TOKEN_PATH, headers={"Accept": "*/*", "Authorization": f"ApiKey {chave}"})
@@ -126,9 +130,22 @@ async def obter_token(forcar: bool = False) -> str:
     return token
 
 
+def _checar_pausa() -> None:
+    falta = _pausa_ate - time.time()
+    if falta > 0:
+        raise GarminIndisponivel(f"O Garmin pediu uma pausa. Tente de novo em {max(1, round(falta / 60))} min.")
+
+
 def _erro_http(r: httpx.Response) -> None:
+    global _pausa_ate
     if r.status_code == 429:
-        raise GarminIndisponivel("O Garmin pediu uma pausa. Tente de novo daqui a alguns minutos.")
+        try:
+            espera = float(r.headers.get("Retry-After", ""))
+        except ValueError:
+            espera = 0
+        _pausa_ate = time.time() + max(PAUSA_MINIMA, espera)
+        print(f"[garmin] 429 em {r.request.url.path} · Retry-After={r.headers.get('Retry-After')!r}", flush=True)
+        _checar_pausa()
     if r.status_code >= 500:
         raise GarminIndisponivel("O Garmin está com problemas agora. Tente de novo mais tarde.")
     if r.status_code >= 400:
@@ -136,6 +153,7 @@ def _erro_http(r: httpx.Response) -> None:
 
 
 async def resumo_do_dia(dia: date) -> dict[str, Any] | None:
+    _checar_pausa()
     token = await obter_token()
     for tentativa in range(2):
         try:

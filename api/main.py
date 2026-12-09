@@ -65,9 +65,9 @@ def _dias_para_sincronizar(dia: date | None) -> list[date]:
     return [alvo, alvo - timedelta(days=1)]
 
 
-async def _sincronizar(user_id: str, dia: date | None) -> dict:
+async def _sincronizar(user_id: str, dias: list[date]) -> dict:
     try:
-        feitos = [r for d in _dias_para_sincronizar(dia) if (r := await garmin.sincronizar_dia(user_id, d))]
+        feitos = [r for d in dias if (r := await garmin.sincronizar_dia(user_id, d))]
     except garmin.ChaveRecusada as e:      # 422, e não 401: não derruba a sessão do app (como no JustRun)
         raise HTTPException(422, str(e)) from e
     except garmin.GarminIndisponivel as e:
@@ -84,8 +84,9 @@ async def health() -> dict:
 
 @app.post("/garmin/sync")
 async def garmin_sync(corpo: dict = Body(default={}), user_id: str = Depends(usuario_do_app)) -> dict:
-    dia = date.fromisoformat(corpo["date"]) if corpo.get("date") else None
-    return await _sincronizar(user_id, dia)
+    # O botão busca só o dia pedido: cada dia é uma chamada, e o Garmin limita as chamadas.
+    dia = date.fromisoformat(corpo["date"]) if corpo.get("date") else datetime.now(FUSO).date()
+    return await _sincronizar(user_id, [dia])
 
 
 @app.post("/internal/garmin/sync", dependencies=[Depends(agendador)])
@@ -95,7 +96,7 @@ async def garmin_sync_agendado() -> dict:
     agora = datetime.now(FUSO)
     if not (6 <= agora.hour <= 23):   # 06:00 às 23:59 em São Paulo
         return {"ignorado": "fora do horário"}
-    return await _sincronizar(USER_ID, None)
+    return await _sincronizar(USER_ID, _dias_para_sincronizar(None))
 
 
 @app.post("/internal/push/{tipo}", dependencies=[Depends(agendador)])
