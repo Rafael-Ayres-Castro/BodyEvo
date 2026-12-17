@@ -20,17 +20,17 @@
 
 :root {
   color-scheme: light;
-  --fonte: 'Plus Jakarta Sans', -apple-system, system-ui, sans-serif;
+  --fonte: -apple-system, BlinkMacSystemFont, system-ui, 'Plus Jakarta Sans', sans-serif;
 
   /* Superfícies e texto */
-  --fundo: #F4F2F9;
+  --fundo: #F2F2F7;
   --fundo-escuro: #0D0A14;          /* aparece atrás da tela quando um sheet abre */
   --cartao: #FFFFFF;
   --cartao-vidro: rgba(255, 255, 255, 0.6);
   --cartao-vidro-2: rgba(255, 255, 255, 0.7);
   --cartao-vidro-3: rgba(255, 255, 255, 0.72);
-  --texto: #17141F;
-  --texto-2: #5E5870;
+  --texto: #1C1C1E;
+  --texto-2: #575760;
   --texto-3: #4F4A5C;
   --texto-4: #3B3548;
   --texto-5: #4A3F66;
@@ -46,7 +46,7 @@
   --escuro-2: #2C2838;
 
   /* Acento violeta (e proteína) */
-  --violeta: #7C4DEB;
+  --violeta: #5856D6;
   --violeta-texto: #5B34C7;
   --violeta-fundo: #EEE7FD;
   --violeta-forte: #4A2CA8;
@@ -55,8 +55,8 @@
   --violeta-icone: #6A3FD9;
   --violeta-ponto: #B9A2F5;
   --violeta-borda: #E4DEEE;
-  --brilho-1: #D9C8FB;
-  --brilho-2: rgba(217, 200, 251, 0.45);
+  --brilho-1: #E5E9F8;
+  --brilho-2: rgba(225, 230, 251, 0.45);
   --brilho: radial-gradient(120% 85% at 25% 0%, var(--brilho-1) 0%, var(--brilho-2) 45%, rgba(244, 242, 249, 0) 100%);
 
   /* Calorias */
@@ -133,14 +133,14 @@
   --desbotar-0: rgba(244, 242, 249, 0);
 
   /* Sombras */
-  --sombra-cartao: 0 1px 2px rgba(40, 24, 90, 0.04), 0 12px 32px rgba(60, 36, 130, 0.07);
-  --sombra-cartao-2: 0 1px 2px rgba(40, 24, 90, 0.04), 0 12px 32px rgba(60, 36, 130, 0.06);
+  --sombra-cartao: 0 2px 8px rgba(30, 36, 60, 0.045);
+  --sombra-cartao-2: 0 2px 8px rgba(30, 36, 60, 0.045);
   --sombra-leve: 0 1px 2px rgba(40, 24, 90, 0.04);
   --sombra-item: 0 1px 2px rgba(40, 24, 90, 0.05);
   --sombra-dia: 0 6px 16px rgba(76, 44, 160, 0.12);
   --sombra-agora: 0 0 0 2px var(--violeta), 0 8px 22px rgba(124, 77, 235, 0.16);
   --sombra-abas: 0 10px 30px rgba(52, 30, 110, 0.14), 0 1px 2px rgba(52, 30, 110, 0.08);
-  --sombra-mais: 0 10px 24px rgba(124, 77, 235, 0.38);
+  --sombra-mais: 0 5px 14px rgba(65, 63, 176, 0.22);
   --sombra-seg: 0 1px 2px rgba(23, 20, 31, 0.08), 0 3px 8px rgba(23, 20, 31, 0.06);
   --sombra-botao: 0 2px 6px rgba(23, 20, 31, 0.22);
   --sombra-marcador: 0 2px 6px rgba(23, 20, 31, 0.25);
@@ -191,8 +191,8 @@
   --ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
   --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
   --t-toque: 160ms;
-  --t-sheet: 440ms;
-  --t-valor: 600ms;
+  --t-sheet: 280ms;
+  --t-valor: 250ms;
 }
 
 /* ---------- 2. Base ---------- */
@@ -376,7 +376,7 @@ body.com-sheet #palco { transform: translateY(12px) scale(0.92); border-radius: 
   display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px;
   font-size: 11px; font-weight: 650; letter-spacing: 0.01em;
 }
-.aba[aria-current="page"] { background: var(--texto); color: var(--branco); }
+.aba[aria-current="page"] { background: var(--violeta-fundo); color: var(--violeta-texto); }
 .botao-mais {
   width: 64px; height: 64px; flex: none; border-radius: 32px;
   background: var(--violeta); color: var(--branco);
@@ -1015,7 +1015,7 @@ body.com-sheet #palco { transform: translateY(12px) scale(0.92); border-radius: 
 /* Refeições em chips que rolam para o lado */
 .add-refeicoes { display: flex; gap: 6px; overflow-x: auto; scrollbar-width: none; margin: 0 calc(var(--pad) * -1); padding: 2px var(--pad); }
 .add-refeicoes::-webkit-scrollbar { display: none; }
-.chip-ref { flex: none; height: 34px; padding: 0 14px; border-radius: 17px; background: var(--chip); color: var(--texto-4); font-size: 14px; font-weight: 650; }
+.chip-ref { display: inline-flex; align-items: center; gap: var(--esp-p); flex: none; height: 34px; padding: 0 14px; border-radius: 17px; background: var(--chip); color: var(--texto-4); font-size: 14px; font-weight: 650; }
 .chip-ref[aria-pressed="true"] { background: var(--texto); color: var(--branco); }
 
 /* Busca grande, com o leitor de código de barras dentro */
@@ -1448,7 +1448,7 @@ body.com-sheet #palco { transform: translateY(12px) scale(0.92); border-radius: 
 .rs-ok { width: 24px; height: 24px; flex: none; border-radius: 12px; display: flex; align-items: center; justify-content: center; }
 .rs-progresso { display: flex; flex-direction: column; gap: 8px; padding: 0 4px; }
 .rs-progresso .topo { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
-.rs-progresso .topo b { font-size: 14px; font-weight: 750; }
+.rs-progresso .topo b { white-space: nowrap; font-size: 14px; font-weight: 750; }
 .rs-progresso .topo span { font-size: 12px; font-weight: 650; color: var(--texto-2); letter-spacing: 0.01em; text-align: right; }
 .rs-progresso .barra { background: var(--trilho); }
 .rs-chips { display: flex; gap: 6px; flex-wrap: wrap; padding-top: 2px; }
@@ -1609,12 +1609,12 @@ body.com-sheet #palco { transform: translateY(12px) scale(0.92); border-radius: 
 }
 
 /* Celebração só no Resumo do dia: o cartão entra de .96 a 1 e o check se desenha. */
-#resumo.is-aberto .resumo-scrim { animation: aparecer 360ms ease-out backwards; }
-#resumo.is-aberto .resumo-cartao { animation: pop 400ms var(--ease-out) backwards; }
-#resumo.is-aberto .desenhar { animation: desenhar 520ms var(--ease-out) 320ms backwards; }
-#resumo.is-aberto .anel-arco { animation: anel 800ms var(--ease-out) 260ms backwards; }
-#resumo.is-aberto .deslizar-x { animation: deslizar-x 800ms var(--ease-out) 420ms backwards; }
-#resumo.is-aberto .rs-macros li { animation: subir 420ms var(--ease-out) backwards; }
+#resumo.is-aberto .resumo-scrim { animation: aparecer var(--entrada) ease-out backwards; }
+#resumo.is-aberto .resumo-cartao { animation: pop var(--entrada) var(--ease-out) backwards; }
+#resumo.is-aberto .desenhar { animation: desenhar var(--entrada) var(--ease-out) var(--entrada) backwards; }
+#resumo.is-aberto .anel-arco { animation: anel var(--entrada) var(--ease-out) backwards; }
+#resumo.is-aberto .deslizar-x { animation: deslizar-x var(--entrada) var(--ease-out) var(--entrada) backwards; }
+#resumo.is-aberto .rs-macros li { animation: subir var(--entrada) var(--ease-out) backwards; }
 #resumo.is-fechando { animation: sumir 200ms ease-out forwards; }
 @keyframes aparecer { from { opacity: 0; } }
 @keyframes sumir { to { opacity: 0; } }
@@ -1717,3 +1717,47 @@ body.com-sheet #palco { transform: translateY(12px) scale(0.92); border-radius: 
 .mini-caixa .rotulo-12, .mini-caixa .valor { white-space: nowrap; }
 .ms-topo > .col2 { flex: 1; }
 .ms-valor { flex-wrap: nowrap; white-space: nowrap; }
+
+/* Registros e evolução */
+:root {
+  --esp-p: 8px; --esp-m: 12px; --esp-g: 16px; --esp-x: 24px;
+  --legenda: 13px; --campo-tam: 16px; --destaque: 20px;
+  --col-serie: 38%; --prompt: 6rem; --entrada: 200ms;
+}
+.pesagem .cartao-campo { margin-top: auto; padding-block: var(--esp-x); }
+.pesagem .sheet-titulo { font-size: var(--r-28); }
+.gasto-resumo { flex: none; font-size: var(--legenda); font-weight: 650; white-space: nowrap; }
+#sheet-add.is-editando #add-prato { display: none; }
+#add-prato { padding-top: var(--esp-m); }
+.registro {
+  display: flex; flex-direction: column; gap: var(--esp-g);
+  padding: var(--esp-g); background: var(--cartao); border-radius: var(--r-24);
+}
+.registro h2 { font-size: var(--destaque); letter-spacing: -0.025em; }
+.registro p, .painel-plano p, .serie-topo {
+  font-size: var(--legenda); line-height: 1.45; color: var(--texto-2);
+}
+.registro label, .serie { color: var(--texto-2); font-weight: 600; font-size: var(--legenda); }
+.registro label { display: grid; gap: var(--esp-p); min-width: 0; }
+.registro input, .registro textarea, .registro select {
+  font: inherit; font-size: var(--campo-tam); background: var(--fundo); color: var(--texto);
+  padding: var(--esp-m); width: 100%; min-width: 0; border: 0; border-radius: var(--r-12); min-height: var(--nav-linha);
+}
+.registro textarea { min-height: var(--prompt); resize: vertical; }
+.registro-grade { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0,1fr); gap: var(--esp-p); }
+.registro a { text-decoration: none; }
+.painel-plano summary { cursor: pointer; font-weight: 650; padding-block: var(--esp-p); }
+.painel-plano .registro { padding: var(--esp-m) 0 0; }
+.serie-topo, .serie { display: flex; align-items: center; justify-content: space-between; }
+.serie-topo b { color: var(--texto); font-size: var(--campo-tam); }
+.serie { padding-block: var(--esp-p); border-top: 1px solid var(--linha); }
+.serie strong { display: block; color: var(--texto); font-size: var(--campo-tam); }
+.serie svg { width: calc(100% - var(--col-serie)); color: var(--cor); fill: currentColor; }
+.painel-plano input[type=range] { width: 100%; accent-color: var(--violeta); height: var(--nav-linha); margin: 0; }
+.view:has(.medidas-popup) { background: var(--fundo-escuro); padding-top: var(--topo-pilha); }
+.view:has(.medidas-popup) .brilho { display: none; }
+.medidas-popup { background: var(--fundo); border-radius: var(--r-28) var(--r-28) 0 0; }
+@media (prefers-reduced-motion: no-preference) {
+  #add-prato .registro, .medidas-popup { animation: registro-entra var(--entrada) var(--ease-out); }
+  @keyframes registro-entra { from { opacity: 0; transform: translateY(var(--esp-p)); } }
+}

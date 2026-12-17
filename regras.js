@@ -512,7 +512,39 @@ function resumoPlano(dados) {
   };
 }
 
+// Fluxos do app, independentes das fórmulas da planilha.
+function rotinaDia(data, hora, visto, log, pedido) {
+  if (pedido === 'pesagem' || pedido === 'resumo') return pedido;
+  if (hora >= '22:00') return visto.resumo !== data && !log?.closed_at ? 'resumo' : null;
+  if (hora >= '07:00' && visto.pesagem !== data && log?.weight_kg == null) return 'pesagem';
+  return null;
+}
+
+// RFM para adultos (Woolcott e Bergman, 2018, PMID 30030479).
+function gorduraRFM(altura, cintura, sexo) {
+  if (!(altura >= 100 && altura <= 250 && cintura >= 35 && cintura <= 250) ||
+      !['M', 'F'].includes(sexo)) return null;
+  const valor = (sexo === 'F' ? 76 : 64) - 20 * altura / cintura;
+  return valor > 0 && valor < 100 ? valor : null;
+}
+
+function pratoPorCem(prato) {
+  const numero = (x) => /^\d{1,5}([.,]\d{1,3})?$/.test(String(x)) ? numOuNulo(x) : null;
+  const grams = numero(prato.gramas);
+  const kcal = numero(prato.kcal);
+  if (!grams || grams > 10000 || !kcal || kcal > 30000) return null;
+  const valores = { kcal_100g: kcal };
+  for (const [k, col] of [['proteina', 'protein'], ['carboidrato', 'carb'], ['gordura', 'fat']]) {
+    const v = prato[k];
+    const n = numero(v);
+    if (v != null && v !== '' && (n === null || n > grams)) return null;
+    valores[col + '_100g'] = n;
+  }
+  return { grams, ...paraCem(valores, grams) };
+}
+
 const REGRAS = {
+  rotinaDia, gorduraRFM, pratoPorCem,
   FUSO, diaNum, isoDeNum, somarDias, diasEntre, diaDaSemana, agoraSP, hojeSP, horaSP, minutos,
   semana, inicioDaSemana, fimDaSemana, ehDiaDeCheckin,
   media, numOuNulo, normalizar,

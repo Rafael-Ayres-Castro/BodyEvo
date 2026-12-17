@@ -83,22 +83,22 @@ async def enviar(user_id: str, tipo: str, forcar: bool = False) -> dict[str, Any
     agora = datetime.now(FUSO)
     hoje = agora.date()
     inicio = date.fromisoformat(s["start_date"])
-    dia_checkin = (hoje - inicio).days >= 0 and (hoje - inicio).days % 7 == 0
+    dia_checkin = hoje >= inicio and hoje.weekday() == 0
     resultado: dict[str, Any] = {}
 
     def na_janela(hora: str) -> bool:
         alvo = datetime.combine(hoje, _hora(hora), FUSO)
         return alvo <= agora < alvo + timedelta(hours=JANELA_HORAS)
 
-    # Pesagem (e check-in, no 1º dia da semana do bulking)
+    # Pesagem (e check-in, na segunda-feira)
     quer_pesagem = tipo in ("pesagem", "checkin") or (tipo == "pendentes" and na_janela(s["weigh_reminder_time"]))
     if quer_pesagem and (forcar or s["remind_weigh"] or (dia_checkin and s["remind_checkin"])):
         if dia_checkin and s["remind_checkin"]:
             msg = {"title": "Pesagem e check-in", "tag": "pesagem",
                    "body": "Hoje é dia de check-in: peso em jejum, as 7 medidas com fita e a dobra abdominal.",
-                   "url": "./#hoje"}
+                   "url": "./?abrir=pesagem#hoje", "abrir": "pesagem"}
         else:
-            msg = {"title": "Hora de pesar", "tag": "pesagem", "body": "Em jejum, depois do banheiro.", "url": "./#hoje"}
+            msg = {"title": "Hora de pesar", "tag": "pesagem", "body": "Em jejum, depois do banheiro.", "url": "./?abrir=pesagem#hoje", "abrir": "pesagem"}
         resultado["pesagem"] = await _enviar(user_id, "pesagem", hoje, msg)
 
     # Resumo do dia

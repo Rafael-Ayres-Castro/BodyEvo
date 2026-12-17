@@ -19,3 +19,6 @@ rumo-kit/
 .agents/skills/
 .DS_Store
 node_modules/
+
+# Cache da CLI Supabase
+supabase/.temp/

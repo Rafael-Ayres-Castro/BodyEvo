@@ -352,3 +352,36 @@ test('resultado do plano curto: sem ritmo antes de 14 dias', () => {
   assert.equal(r.medidas, null);
   assert.equal(r.macros, null);
 });
+
+test('primeira abertura em São Paulo respeita os dois períodos e o link explícito', () => {
+  const d = '2026-12-14';
+  assert.equal(R.rotinaDia(d, '06:59', {}), null);
+  assert.equal(R.rotinaDia(d, '07:00', {}), 'pesagem');
+  assert.equal(R.rotinaDia(d, '07:00', {}, { weight_kg: 75 }), null);
+  assert.equal(R.rotinaDia(d, '21:59', { pesagem: d }), null);
+  assert.equal(R.rotinaDia(d, '22:00', {}), 'resumo');
+  assert.equal(R.rotinaDia(d, '23:59', { resumo: d }), null);
+  assert.equal(R.rotinaDia(d, '23:59', {}, { closed_at: d }), null);
+  assert.equal(R.rotinaDia(d, '23:59', { resumo: d }, {}, 'resumo'), 'resumo');
+  assert.equal(R.rotinaDia('2026-12-15', '08:00', { pesagem: d }), 'pesagem');
+});
+
+test('prato usa os totais da porção e preserva macros ausentes', () => {
+  const prato = R.pratoPorCem({ gramas: '250,5', kcal: '450', proteina: '15', gordura: '0' });
+  assert.equal(prato.carb_100g, null);
+  assert.equal(prato.fat_100g, 0);
+  const t = R.somarItens([prato]);
+  assert.ok(Math.abs(t.kcal - 450) < 1e-6 && Math.abs(t.p - 15) < 1e-6);
+  for (const v of [0, -1, '', '150g', 'NaN', 10001]) {
+    assert.equal(R.pratoPorCem({ gramas: v, kcal: 100 }), null);
+  }
+  assert.equal(R.pratoPorCem({ gramas: 100, kcal: 100, gordura: 200 }), null);
+});
+
+test('RFM requer medidas e sexo, sem extrapolar estimativas inválidas', () => {
+  assert.equal(R.gorduraRFM(180, 90, 'M'), 24);
+  assert.equal(R.gorduraRFM(180, 90, 'F'), 36);
+  assert.equal(R.gorduraRFM(180, 90, ''), null);
+  assert.equal(R.gorduraRFM(180, 0, 'M'), null);
+  assert.equal(R.gorduraRFM(180, 40, 'M'), null);
+});

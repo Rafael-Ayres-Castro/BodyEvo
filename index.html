@@ -6,8 +6,8 @@
   <title>BodyEvo</title>
   <meta name="description" content="Acompanhamento de bulking: peso, refeições, macros e medidas.">
   <meta name="color-scheme" content="light">
-  <meta name="theme-color" content="#EFE8FB" media="(prefers-color-scheme: light)">
-  <meta name="theme-color" content="#EFE8FB" media="(prefers-color-scheme: dark)">
+  <meta name="theme-color" content="#E5E9F8" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#E5E9F8" media="(prefers-color-scheme: dark)">
 
   <!-- PWA / iOS -->
   <link rel="manifest" href="manifest.json">
@@ -19,7 +19,6 @@
   <link rel="icon" type="image/svg+xml" href="icons/icon.svg?v=3">
   <link rel="icon" type="image/png" sizes="192x192" href="icons/icon-192.png?v=3">
 
-  <link rel="preload" href="fonts/plus-jakarta-sans-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
@@ -116,7 +115,7 @@
       <a href="#ajustes" class="aba press" data-aba="ajustes">
         <svg class="ic" width="20" height="20" viewBox="0 0 24 24" stroke-width="1.9" aria-hidden="true"><path d="M4 7h9M18 7h2M4 17h3M12 17h8"/><circle cx="15.5" cy="7" r="2.3"/><circle cx="9.5" cy="17" r="2.3"/></svg>Ajustes</a>
     </div>
-    <button type="button" class="botao-mais press" data-acao="abrir-add" aria-label="Adicionar alimento">
+    <button type="button" class="botao-mais press" data-acao="abrir-add" aria-label="Adicionar refeição">
       <svg class="ic" width="26" height="26" viewBox="0 0 24 24" stroke-width="2.2" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
     </button>
   </nav>
@@ -163,6 +162,7 @@
       </div>
     </div>
     <div class="add-refeicoes" role="group" aria-label="Refeição" id="add-refeicoes"></div>
+    <div id="add-tipos"></div>
     <label class="busca busca-add">
       <svg class="ic" width="20" height="20" viewBox="0 0 24 24" style="stroke: var(--texto-2)" stroke-width="2.1" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4 4"/></svg>
       <span class="sr-only">Buscar alimento</span>
@@ -173,6 +173,7 @@
     </label>
   </div>
   <div class="add-lista" id="add-lista"></div>
+  <div id="add-prato" class="sheet-corpo" hidden></div>
   <div class="painel" id="add-painel" aria-live="polite"></div>
 </section>
 

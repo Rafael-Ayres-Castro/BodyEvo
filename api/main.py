@@ -21,6 +21,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 import garmin
 import push
+import pratos
 import supa
 
 FUSO = ZoneInfo("America/Sao_Paulo")
@@ -106,3 +107,35 @@ async def push_agendado(tipo: str, forcar: bool = False) -> dict:
     if not USER_ID:
         raise HTTPException(500, "RUMO_USER_ID não configurado.")
     return {"enviados": await push.enviar(USER_ID, tipo, forcar=forcar)}
+
+
+@app.post("/pratos/pedido")
+async def pedido_prato(pedido: pratos.Pedido, uid: str = Depends(usuario_do_app)):
+    return await pratos.iniciar(pedido, uid)
+
+
+@app.post("/pratos")
+async def receber_prato(prato: pratos.Prato):
+    return await pratos.registrar(prato)
+
+
+@app.post("/mcp")
+async def mcp(mensagem: dict, origin: str | None = Header(default=None)):
+    if origin and origin not in ("https://chatgpt.com", "https://chat.openai.com"):
+        raise HTTPException(403, "Origem não permitida.")
+    return await pratos.mcp(mensagem)
+
+
+@app.post("/internal/push/supabase/tick")
+async def push_supabase(authorization: str | None = Header(default=None)):
+    """O cron só dispara lembretes pendentes. O token interno nunca passa pelo pg_net."""
+    token = _bearer(authorization)
+    if not USER_ID or len(token) != 36 or not token.isascii():
+        raise HTTPException(401, "Código inválido.")
+    pedido = await supa.ler_estado("push_cron")
+    if (not pedido or pedido["expira"] <= datetime.now(FUSO).timestamp()
+            or not secrets.compare_digest(token, pedido["codigo"])):
+        raise HTTPException(401, "Código inválido.")
+    await push.enviar(USER_ID, "pendentes")
+    await supa.apagar("api_state", {"key": "eq.push_cron", "value->>codigo": f"eq.{token}"})
+    return {"ok": True}

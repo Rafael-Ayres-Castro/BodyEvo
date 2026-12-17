@@ -34,7 +34,7 @@ create table if not exists public.settings (
   skinfold_limit_mm numeric(4,2) not null default 1.0,
   surplus_band_min int not null default 200,
   surplus_band_max int not null default 300,
-  summary_time time not null default '22:30',
+  summary_time time not null default '22:00',
   weigh_reminder_time time not null default '07:00',
   manual_burn_fallback boolean not null default true,
   remind_weigh boolean not null default true,
