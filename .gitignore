@@ -15,6 +15,7 @@ rumo-kit/
 
 # Local
 .claude/settings.local.json
-.claude/skills/
+.claude/skills
+.agents/skills/
 .DS_Store
 node_modules/
