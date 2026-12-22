@@ -66,11 +66,15 @@ def _dias_para_sincronizar(dia: date | None) -> list[date]:
     return [alvo, alvo - timedelta(days=1)]
 
 
-async def _sincronizar(user_id: str, dias: list[date]) -> dict:
+async def _sincronizar(user_id: str, dias: list[date], agendado: bool = False) -> dict:
     try:
         feitos = [r for d in dias if (r := await garmin.sincronizar_dia(user_id, d))]
     except garmin.ChaveRecusada as e:      # 422, e não 401: não derruba a sessão do app (como no JustRun)
         raise HTTPException(422, str(e)) from e
+    except garmin.GarminEmPausa as e:      # esperado: o agendador só pula a vez, sem acusar falha
+        if agendado:
+            return {"adiado": str(e)}
+        raise HTTPException(503, str(e)) from e
     except garmin.GarminIndisponivel as e:
         raise HTTPException(503, str(e)) from e
     except garmin.GarminErro as e:
@@ -97,7 +101,7 @@ async def garmin_sync_agendado() -> dict:
     agora = datetime.now(FUSO)
     if not (6 <= agora.hour <= 23):   # 06:00 às 23:59 em São Paulo
         return {"ignorado": "fora do horário"}
-    return await _sincronizar(USER_ID, _dias_para_sincronizar(None))
+    return await _sincronizar(USER_ID, _dias_para_sincronizar(None), agendado=True)
 
 
 @app.post("/pratos/pedido")

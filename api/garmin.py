@@ -36,6 +36,7 @@ JANELA_RENOVACAO = 60 * 60   # renova o token quando falta menos de 1 h (como o 
 _memoria: dict[str, Any] = {}   # token desta execução: evita ler o api_state a cada pedido
 PAUSA_MINIMA = 5 * 60            # depois de um 429, não chama o Garmin por pelo menos 5 min
 _pausa_ate = 0.0                 # insistir durante a pausa só alonga o bloqueio
+_pausa_lida = False              # a pausa também fica em api_state: a hospedagem reinicia a api/ no meio dela
 
 
 class GarminErro(Exception):
@@ -48,6 +49,10 @@ class ChaveRecusada(GarminErro):
 
 class GarminIndisponivel(GarminErro):
     """Garmin fora do ar, lento ou pedindo pausa (503)."""
+
+
+class GarminEmPausa(GarminIndisponivel):
+    """O Garmin respondeu 429: só chamar de novo depois do prazo que ele deu."""
 
 
 def chave_api() -> str:
@@ -115,7 +120,7 @@ async def obter_token(forcar: bool = False) -> str:
         if _valido(salvo):
             _memoria.update(salvo)
             return salvo["access_token"]
-    _checar_pausa()
+    await _checar_pausa()
     print("[garmin] pedindo token novo", flush=True)
     try:
         async with httpx.AsyncClient(timeout=30) as c:
@@ -124,19 +129,29 @@ async def obter_token(forcar: bool = False) -> str:
         raise GarminIndisponivel("O Garmin não respondeu. Tente de novo em instantes.") from e
     if r.status_code in (400, 401, 403, 404):
         raise ChaveRecusada("O Garmin recusou a chave. Confira se ela foi copiada inteira ou gere outra.")
-    _erro_http(r)
+    await _erro_http(r)
     token = r.text.strip()
     await _guardar_token(token, _exp_do_jwt(token))
     return token
 
 
-def _checar_pausa() -> None:
+async def _checar_pausa() -> None:
+    global _pausa_ate, _pausa_lida
+    if not _pausa_lida:
+        try:
+            salvo = await supa.ler_estado("garmin_pausa")
+            _pausa_ate = max(_pausa_ate, float((salvo or {}).get("ate", 0)))
+            _pausa_lida = True
+        except Exception as e:   # sem Supabase (teste no terminal), fica só a memória
+            print(f"[garmin] não deu para ler a pausa em api_state: {e!r}", flush=True)
     falta = _pausa_ate - time.time()
     if falta > 0:
-        raise GarminIndisponivel(f"O Garmin pediu uma pausa. Tente de novo em {max(1, round(falta / 60))} min.")
+        minutos = max(1, round(falta / 60))
+        prazo = f"{minutos} min" if minutos < 120 else f"cerca de {round(minutos / 60)} h"
+        raise GarminEmPausa(f"O Garmin pediu uma pausa. Tente de novo em {prazo}.")
 
 
-def _erro_http(r: httpx.Response) -> None:
+async def _erro_http(r: httpx.Response) -> None:
     global _pausa_ate
     if r.status_code == 429:
         try:
@@ -145,7 +160,11 @@ def _erro_http(r: httpx.Response) -> None:
             espera = 0
         _pausa_ate = time.time() + max(PAUSA_MINIMA, espera)
         print(f"[garmin] 429 em {r.request.url.path} · Retry-After={r.headers.get('Retry-After')!r}", flush=True)
-        _checar_pausa()
+        try:
+            await supa.gravar_estado("garmin_pausa", {"ate": _pausa_ate})
+        except Exception as e:
+            print(f"[garmin] não deu para guardar a pausa em api_state: {e!r}", flush=True)
+        await _checar_pausa()
     if r.status_code >= 500:
         raise GarminIndisponivel("O Garmin está com problemas agora. Tente de novo mais tarde.")
     if r.status_code >= 400:
@@ -153,7 +172,7 @@ def _erro_http(r: httpx.Response) -> None:
 
 
 async def resumo_do_dia(dia: date) -> dict[str, Any] | None:
-    _checar_pausa()
+    await _checar_pausa()
     token = await obter_token()
     for tentativa in range(2):
         try:
@@ -170,7 +189,7 @@ async def resumo_do_dia(dia: date) -> dict[str, Any] | None:
             raise ChaveRecusada("O Garmin não aceitou mais a chave. Gere uma nova e troque GARMIN_API_KEY.")
         if r.status_code in (204, 404) or not r.content:
             return None
-        _erro_http(r)
+        await _erro_http(r)
         return r.json()
     return None
 
