@@ -1,6 +1,6 @@
 /* Service worker do BodyEvo: guarda o app no aparelho para abrir offline e recebe as notificações.
    A cada mudança em qualquer arquivo do app, aumente a VERSAO para o celular baixar a versão nova. */
-const VERSAO = 'bodyevo-v30';
+const VERSAO = 'bodyevo-v31';
 
 const ARQUIVOS = [
   './',
@@ -80,7 +80,7 @@ self.addEventListener('message', (event) => {
   }
 });
 
-/* ---------- Notificações (enviadas pela api/ com pywebpush) ---------- */
+/* ---------- Notificações (enviadas pelo Supabase: functions/lembretes-push) ---------- */
 
 self.addEventListener('push', (event) => {
   let d = {};
@@ -90,7 +90,7 @@ self.addEventListener('push', (event) => {
     icon: 'icons/icon-192.png?v=3',
     badge: 'icons/icon-192.png?v=3',
     tag: d.tag || 'rumo',
-    data: { url: d.url || './#hoje', abrir: d.abrir || null },
+    data: { url: d.url || './#hoje', abrir: d.abrir || null, ref: d.ref || null },
   }));
 });
 
@@ -102,7 +102,7 @@ self.addEventListener('notificationclick', (event) => {
     self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((lista) => {
       for (const c of lista) {
         if ('focus' in c) {
-          if (dados.abrir) c.postMessage({ tipo: 'abrir', abrir: dados.abrir });
+          if (dados.abrir) c.postMessage({ tipo: 'abrir', abrir: dados.abrir, ref: dados.ref });
           return c.focus();
         }
       }

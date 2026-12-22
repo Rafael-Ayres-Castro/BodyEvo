@@ -520,6 +520,158 @@ function rotinaDia(data, hora, visto, log, pedido) {
   return null;
 }
 
+/* ---------- Registro por foto: a resposta da IA ---------- */
+
+/** "150", "150 g", "1.250,5" ou 150 → número; o que não for número vira null. */
+function numeroDaResposta(x) {
+  if (typeof x === 'number') return Number.isFinite(x) ? x : null;
+  if (typeof x !== 'string') return null;
+  const m = x.trim().match(/^[~≈]?\s*(-?\d[\d.,]*)\s*[a-zµ%]*\.?$/i);
+  if (!m) return null;
+  let t = m[1];
+  if (t.includes(',')) t = t.replace(/\./g, '').replace(',', '.');
+  const n = Number(t);
+  return Number.isFinite(n) ? n : null;
+}
+
+/** Primeiro bloco { … } ou [ … ] completo do texto (ignora chaves dentro de aspas). */
+function blocoJSON(texto) {
+  const ini = texto.search(/[{[]/);
+  if (ini < 0) return { achou: false };
+  let nivel = 0; let aspas = false;
+  for (let i = ini; i < texto.length; i++) {
+    const c = texto[i];
+    if (aspas) { if (c === '\\') i++; else if (c === '"') aspas = false; continue; }
+    if (c === '"') aspas = true;
+    else if (c === '{' || c === '[') nivel++;
+    else if (c === '}' || c === ']') { nivel--; if (!nivel) return { achou: true, json: texto.slice(ini, i + 1) }; }
+  }
+  return { achou: true, json: null };
+}
+
+const CAMPOS_FOTO = [
+  { k: 'grams', nomes: ['quantidade_g', 'quantidade', 'gramas', 'peso_g'], falta: 'a quantidade em gramas (quantidade_g)' },
+  { k: 'kcal', nomes: ['calorias', 'kcal', 'calorias_kcal'], falta: 'as calorias (calorias)' },
+  { k: 'p', nomes: ['proteinas_g', 'proteina_g', 'proteinas', 'proteina'], falta: 'as proteínas (proteinas_g)' },
+  { k: 'c', nomes: ['carboidratos_g', 'carboidrato_g', 'carboidratos', 'carboidrato'], falta: 'os carboidratos (carboidratos_g)' },
+  { k: 'g', nomes: ['gorduras_g', 'gordura_g', 'gorduras', 'gordura'], falta: 'as gorduras (gorduras_g)' },
+];
+
+/**
+ * Lê a resposta da IA (formato do prompt do app) e valida antes de qualquer gravação.
+ * Devolve { itens, avisos } prontos para meal_entries (valores por 100 g) ou { erro } com o que corrigir.
+ */
+function lerRespostaFoto(texto) {
+  const t = String(texto || '').replace(/[\u201C\u201D]/g, '"').replace(/\u00A0/g, ' ').trim();
+  if (!t) return { erro: 'Não há nada copiado. Copie a resposta da IA e toque em Colar resposta.' };
+  if (/Responda somente com um JSON/i.test(t)) return { erro: 'Isso é o próprio prompt. Envie-o com a foto para a IA e copie a resposta dela.' };
+  const bloco = blocoJSON(t);
+  if (!bloco.achou) return { erro: 'Não achei o JSON na resposta. Peça à IA para responder só com o JSON do prompt.' };
+  if (!bloco.json) return { erro: 'A resposta veio cortada. Copie o JSON inteiro, até a última chave.' };
+  let obj;
+  try { obj = JSON.parse(bloco.json.replace(/,(\s*[}\]])/g, '$1')); } catch (e) {
+    return { erro: 'O JSON da resposta tem um erro de formato. Peça à IA para enviar de novo, só com o JSON.' };
+  }
+  if (obj && typeof obj.erro === 'string' && obj.erro.trim()) return { erro: `A IA não conseguiu analisar a foto: ${obj.erro.trim().slice(0, 140)}` };
+  const lista = Array.isArray(obj) ? obj : obj.alimentos;
+  if (!Array.isArray(lista)) return { erro: 'A resposta não traz a lista "alimentos". Use o prompt do app para a IA seguir o formato.' };
+  if (!lista.length) return { erro: 'A lista de alimentos veio vazia. Tente outra foto ou peça uma nova análise.' };
+  if (lista.length > 40) return { erro: 'A resposta tem alimentos demais (o limite é 40). Confira se ela é de uma refeição só.' };
+
+  const itens = []; const avisos = [];
+  for (let i = 0; i < lista.length; i++) {
+    const a = lista[i];
+    if (!a || typeof a !== 'object') return { erro: `O item ${i + 1} da lista não é um alimento.` };
+    const nome = typeof a.nome === 'string' ? a.nome.trim().replace(/\s+/g, ' ').slice(0, 100) : '';
+    if (!nome) return { erro: `O item ${i + 1} está sem nome.` };
+    const v = {};
+    for (const campo of CAMPOS_FOTO) {
+      const chave = campo.nomes.find((n) => a[n] !== undefined && a[n] !== null && a[n] !== '');
+      if (!chave) return { erro: `${nome}: falta informar ${campo.falta}.` };
+      v[campo.k] = numeroDaResposta(a[chave]);
+      if (v[campo.k] === null) return { erro: `${nome}: "${chave}" precisa ser um número.` };
+      if (v[campo.k] < 0) return { erro: `${nome}: "${chave}" não pode ser negativo.` };
+    }
+    if (!(v.grams > 0) || v.grams > 5000) return { erro: `${nome}: a quantidade precisa ficar entre 1 e 5.000 g.` };
+    if (v.kcal > v.grams * 9.5 + 5) return { erro: `${nome}: ${Math.round(v.kcal)} kcal não cabem em ${Math.round(v.grams)} g. Peça à IA para conferir.` };
+    if (v.p + v.c + v.g > v.grams * 1.05 + 1) return { erro: `${nome}: os macros somam mais do que o peso do alimento. Peça à IA para conferir.` };
+    const dosMacros = 4 * v.p + 4 * v.c + 9 * v.g;
+    if (Math.abs(dosMacros - v.kcal) > Math.max(60, v.kcal * 0.35)) avisos.push(nome);
+    const cem = paraCem({ kcal_100g: v.kcal, protein_100g: v.p, carb_100g: v.c, fat_100g: v.g }, v.grams);
+    Object.keys(cem).forEach((k) => { cem[k] = Math.round(cem[k] * 1000) / 1000; });
+    itens.push({ nome, grams: Math.round(v.grams * 10) / 10, ...cem });
+  }
+  return { itens, avisos };
+}
+
+/* ---------- Gráficos ---------- */
+
+/** Escala do eixo: domínio com folga e marcas em passos de 1, 2, 2,5 ou 5 × 10^k. */
+function escalaBonita(min, max, alvo = 3) {
+  if (!Number.isFinite(min) || !Number.isFinite(max)) return { y0: 0, y1: 1, marcas: [], casas: 0 };
+  let faixa = max - min;
+  if (faixa < 1e-9) { faixa = Math.max(1, Math.abs(max) * 0.02); min -= faixa / 2; max += faixa / 2; }
+  const bruto = faixa / alvo;
+  const pot = 10 ** Math.floor(Math.log10(bruto));
+  const passo = [1, 2, 2.5, 5, 10].map((m) => m * pot).find((p) => p >= bruto - 1e-12);
+  const y0 = min - faixa * 0.06; const y1 = max + faixa * 0.06;
+  const marcas = [];
+  for (let k = Math.ceil(y0 / passo - 1e-9); k * passo <= y1 + 1e-9; k++) marcas.push(Number((k * passo).toFixed(6)));
+  const casas = [0, 1, 2].find((c) => Math.abs(passo * 10 ** c - Math.round(passo * 10 ** c)) < 1e-9);
+  return { y0, y1, marcas, casas: casas === undefined ? 2 : casas };
+}
+
+/** Médias em blocos de `passo` valores, contados do fim (o mais recente fica inteiro); blocos vazios saem. */
+function agruparSerie(valores, passo) {
+  const blocos = [];
+  for (let ate = valores.length - 1; ate >= 0; ate -= passo) {
+    const de = Math.max(0, ate - passo + 1);
+    const m = media(valores.slice(de, ate + 1));
+    if (m !== null) blocos.unshift({ de, ate, media: m });
+  }
+  return blocos;
+}
+
+/** Índice do valor mais perto de x (lista em ordem crescente). */
+function maisPerto(xs, x) {
+  let m = 0;
+  xs.forEach((v, i) => { if (Math.abs(v - x) < Math.abs(xs[m] - x)) m = i; });
+  return m;
+}
+
+/* ---------- Linha do tempo das refeições ---------- */
+
+/** 805 → '13:25' */
+function horaDeMinutos(min) {
+  const m = Math.max(0, Math.min(1439, Math.round(min)));
+  return `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
+}
+
+const arredondarMinutos = (min, passo) => Math.round(min / passo) * passo;
+
+/**
+ * Junta refeições que não cabem separadas: a que começa a menos de `perto` minutos da primeira
+ * do grupo entra nele. Recebe e devolve em ordem de horário: [{ min, itens }].
+ */
+function agruparPorHorario(lista, perto) {
+  const grupos = [];
+  [...lista].sort((a, b) => a.min - b.min).forEach((r) => {
+    const g = grupos[grupos.length - 1];
+    if (g && r.min - g.min < perto) g.itens.push(r); else grupos.push({ min: r.min, itens: [r] });
+  });
+  return grupos;
+}
+
+/** Trecho do dia a mostrar, em horas cheias: das refeições (e de agora), com folga; no mínimo 6 h. */
+function faixaDoDia(minutos, agora = null) {
+  const m = agora === null ? minutos : [...minutos, agora];
+  if (!m.length) return { ini: 7 * 60, fim: 13 * 60 };
+  let ini = Math.max(0, Math.floor((Math.min(...m) - 20) / 60) * 60);
+  let fim = Math.min(24 * 60, Math.ceil((Math.max(...m) + 60) / 60) * 60);
+  if (fim - ini < 360) { fim = Math.min(24 * 60, ini + 360); ini = Math.max(0, fim - 360); }
+  return { ini, fim };
+}
+
 // RFM para adultos (Woolcott e Bergman, 2018, PMID 30030479).
 function gorduraRFM(altura, cintura, sexo) {
   if (!(altura >= 100 && altura <= 250 && cintura >= 35 && cintura <= 250) ||
@@ -544,7 +696,9 @@ function pratoPorCem(prato) {
 }
 
 const REGRAS = {
-  rotinaDia, gorduraRFM, pratoPorCem,
+  rotinaDia, gorduraRFM, pratoPorCem, lerRespostaFoto,
+  escalaBonita, agruparSerie, maisPerto,
+  horaDeMinutos, arredondarMinutos, agruparPorHorario, faixaDoDia,
   FUSO, diaNum, isoDeNum, somarDias, diasEntre, diaDaSemana, agoraSP, hojeSP, horaSP, minutos,
   semana, inicioDaSemana, fimDaSemana, ehDiaDeCheckin,
   media, numOuNulo, normalizar,

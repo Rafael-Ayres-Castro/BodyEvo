@@ -1,5 +1,4 @@
 """PYTHONPATH=api python -m unittest discover -s tests"""
-from datetime import datetime
 from unittest import TestCase
 from unittest.mock import AsyncMock, patch
 from uuid import uuid4
@@ -8,7 +7,6 @@ from fastapi.testclient import TestClient
 
 import main
 import pratos
-import push
 
 
 class Integracoes(TestCase):
@@ -63,25 +61,6 @@ class Integracoes(TestCase):
         self.assertEqual(self.client.post('/pratos', json=self.payload).status_code, 403)
         self.db.inserir.assert_awaited_once()
 
-    def test_cron(self):
-        with patch.object(main, 'USER_ID', self.uid), patch.object(main, 'supa') as banco, \
-                patch.object(push, 'enviar') as enviar:
-            codigo = str(uuid4())
-            banco.ler_estado = AsyncMock(return_value={'expira': 9999999999, 'codigo': codigo})
-            banco.apagar = AsyncMock()
-            url = '/internal/push/supabase/tick'
-            self.assertEqual(self.client.post(url).status_code, 401)
-            enviar.assert_not_called()
-            self.assertEqual(self.client.post(url, headers={'Authorization': 'Bearer '+codigo}).status_code, 200)
-            enviar.assert_awaited_once_with(self.uid, 'pendentes')
-
-    def test_segunda(self):
-        import asyncio
-        with patch.object(push, '_dados', return_value={'start_date': '2026-10-28', 'remind_weigh': True,
-                          'remind_checkin': True, 'weigh_reminder_time': '07:00', 'summary_time': '22:00'}), \
-                patch.object(push, 'datetime', wraps=datetime) as relogio, patch.object(push, '_enviar') as enviar:
-            relogio.now.return_value = datetime(2026, 12, 14, 7, 0, tzinfo=push.FUSO)
-            asyncio.run(push.enviar(self.uid, 'pendentes'))
-            mensagem = enviar.call_args.args[3]
-            self.assertEqual(mensagem['abrir'], 'pesagem')
-            self.assertIn('check-in', mensagem['title'])
+    def test_push_saiu_da_api(self):
+        for url in ('/internal/push/pendentes', '/internal/push/supabase/tick'):
+            self.assertEqual(self.client.post(url).status_code, 404)

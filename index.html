@@ -5,9 +5,9 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>BodyEvo</title>
   <meta name="description" content="Acompanhamento de bulking: peso, refeições, macros e medidas.">
-  <meta name="color-scheme" content="light">
+  <meta name="color-scheme" content="light dark">
   <meta name="theme-color" content="#E5E9F8" media="(prefers-color-scheme: light)">
-  <meta name="theme-color" content="#E5E9F8" media="(prefers-color-scheme: dark)">
+  <meta name="theme-color" content="#1D1B33" media="(prefers-color-scheme: dark)">
 
   <!-- PWA / iOS -->
   <link rel="manifest" href="manifest.json">
@@ -43,10 +43,10 @@
     <div class="conteudo" id="evolucao"></div>
   </main>
 
-  <!-- 4 · Resumo da semana -->
-  <main class="view view-aba" data-view="semana" hidden aria-label="Resumo da semana">
+  <!-- 4 · Plano (planos e resumo da semana) -->
+  <main class="view view-aba" data-view="plano" hidden aria-label="Plano">
     <div class="brilho" aria-hidden="true"></div>
-    <div class="conteudo" id="semana"></div>
+    <div class="conteudo" id="plano"></div>
   </main>
 
   <!-- 6 · Ajustes -->
@@ -78,12 +78,6 @@
     <div class="conteudo" id="metas"></div>
   </main>
 
-  <!-- 13 · Dietas -->
-  <main class="view" data-view="dietas" hidden aria-label="Dietas">
-    <div class="brilho" aria-hidden="true"></div>
-    <div class="conteudo" id="dietas"></div>
-  </main>
-
   <!-- 14 · Dieta -->
   <main class="view" data-view="dieta" hidden aria-label="Dieta">
     <div class="brilho" aria-hidden="true"></div>
@@ -108,16 +102,13 @@
     <div class="abas-vidro vidro">
       <a href="#hoje" class="aba press" data-aba="hoje">
         <svg class="ic" width="20" height="20" viewBox="0 0 24 24" stroke-width="1.9" aria-hidden="true"><path d="M4 10.5 12 4l8 6.5V19a1 1 0 0 1-1 1h-4.5v-5.5h-5V20H5a1 1 0 0 1-1-1z"/></svg>Hoje</a>
+      <a href="#plano" class="aba press" data-aba="plano">
+        <svg class="ic" width="20" height="20" viewBox="0 0 24 24" stroke-width="1.9" aria-hidden="true"><path d="M9 5H7.5A2.5 2.5 0 0 0 5 7.5v10A2.5 2.5 0 0 0 7.5 20h9a2.5 2.5 0 0 0 2.5-2.5v-10A2.5 2.5 0 0 0 16.5 5H15"/><rect x="9" y="3.5" width="6" height="3.5" rx="1.4"/><path d="m8.7 12 1.2 1.2 2-2.2M14 12h1.5M8.7 16l1.2 1.2 2-2.2M14 16h1.5"/></svg>Plano</a>
       <a href="#evolucao" class="aba press" data-aba="evolucao">
         <svg class="ic" width="20" height="20" viewBox="0 0 24 24" stroke-width="1.9" aria-hidden="true"><path d="M4 19.5h16"/><path d="m5 15 4.5-4.5 3.5 3 6-6.5"/><path d="M15 7h4v4"/></svg>Evolução</a>
-      <a href="#semana" class="aba press" data-aba="semana">
-        <svg class="ic" width="20" height="20" viewBox="0 0 24 24" stroke-width="1.9" aria-hidden="true"><rect x="4" y="5" width="16" height="15" rx="3.5"/><path d="M8 3v4M16 3v4M4 10h16"/><path d="m9.5 14.8 1.8 1.8 3.4-3.6"/></svg>Semana</a>
       <a href="#ajustes" class="aba press" data-aba="ajustes">
         <svg class="ic" width="20" height="20" viewBox="0 0 24 24" stroke-width="1.9" aria-hidden="true"><path d="M4 7h9M18 7h2M4 17h3M12 17h8"/><circle cx="15.5" cy="7" r="2.3"/><circle cx="9.5" cy="17" r="2.3"/></svg>Ajustes</a>
     </div>
-    <button type="button" class="botao-mais press" data-acao="abrir-add" aria-label="Adicionar refeição">
-      <svg class="ic" width="26" height="26" viewBox="0 0 24 24" stroke-width="2.2" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
-    </button>
   </nav>
 </div>
 
@@ -127,6 +118,12 @@
 <div id="menu-dieta" hidden>
   <div class="menu-fundo" data-acao="seletor-fechar" aria-hidden="true"></div>
   <div class="menu-painel" id="menu-dieta-painel" role="menu" aria-label="Escolher dieta"></div>
+</div>
+
+<!-- Refeições próximas: abre a partir do agrupamento na linha do tempo -->
+<div id="pasta" hidden>
+  <div class="pasta-fundo" data-acao="pasta-fechar" aria-hidden="true"></div>
+  <section class="pasta-painel" id="pasta-painel" role="dialog" aria-modal="true" aria-labelledby="pasta-h"></section>
 </div>
 
 <!-- 2 · Peso e gasto do dia -->
@@ -161,7 +158,7 @@
         </button>
       </div>
     </div>
-    <div class="add-refeicoes" role="group" aria-label="Refeição" id="add-refeicoes"></div>
+    <div class="add-refeicoes" role="radiogroup" aria-label="Refeição" id="add-refeicoes"></div>
     <div id="add-tipos"></div>
     <label class="busca busca-add">
       <svg class="ic" width="20" height="20" viewBox="0 0 24 24" style="stroke: var(--texto-2)" stroke-width="2.1" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4 4"/></svg>

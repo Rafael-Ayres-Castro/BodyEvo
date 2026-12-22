@@ -2,8 +2,9 @@
 
   POST /garmin/sync              botão "Atualizar" do app (JWT do Supabase)
   POST /internal/garmin/sync     agendador (token interno)
-  POST /internal/push/{tipo}     agendador (token interno): pesagem | checkin | resumo | pendentes
   GET  /health
+
+As notificações não passam por aqui: saem do Supabase (supabase/004_push.sql).
 
 O app nunca depende desta API: ela grava direto nas tabelas e o app lê pelo fluxo normal
 de sincronização. Rodar localmente:  cd api && uvicorn main:app --reload
@@ -20,7 +21,6 @@ from fastapi import Body, Depends, FastAPI, Header, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 
 import garmin
-import push
 import pratos
 import supa
 
@@ -100,15 +100,6 @@ async def garmin_sync_agendado() -> dict:
     return await _sincronizar(USER_ID, _dias_para_sincronizar(None))
 
 
-@app.post("/internal/push/{tipo}", dependencies=[Depends(agendador)])
-async def push_agendado(tipo: str, forcar: bool = False) -> dict:
-    if tipo not in ("pesagem", "checkin", "resumo", "pendentes"):
-        raise HTTPException(404, "Tipo desconhecido.")
-    if not USER_ID:
-        raise HTTPException(500, "RUMO_USER_ID não configurado.")
-    return {"enviados": await push.enviar(USER_ID, tipo, forcar=forcar)}
-
-
 @app.post("/pratos/pedido")
 async def pedido_prato(pedido: pratos.Pedido, uid: str = Depends(usuario_do_app)):
     return await pratos.iniciar(pedido, uid)
@@ -124,18 +115,3 @@ async def mcp(mensagem: dict, origin: str | None = Header(default=None)):
     if origin and origin not in ("https://chatgpt.com", "https://chat.openai.com"):
         raise HTTPException(403, "Origem não permitida.")
     return await pratos.mcp(mensagem)
-
-
-@app.post("/internal/push/supabase/tick")
-async def push_supabase(authorization: str | None = Header(default=None)):
-    """O cron só dispara lembretes pendentes. O token interno nunca passa pelo pg_net."""
-    token = _bearer(authorization)
-    if not USER_ID or len(token) != 36 or not token.isascii():
-        raise HTTPException(401, "Código inválido.")
-    pedido = await supa.ler_estado("push_cron")
-    if (not pedido or pedido["expira"] <= datetime.now(FUSO).timestamp()
-            or not secrets.compare_digest(token, pedido["codigo"])):
-        raise HTTPException(401, "Código inválido.")
-    await push.enviar(USER_ID, "pendentes")
-    await supa.apagar("api_state", {"key": "eq.push_cron", "value->>codigo": f"eq.{token}"})
-    return {"ok": True}

@@ -385,3 +385,102 @@ test('RFM requer medidas e sexo, sem extrapolar estimativas inválidas', () => {
   assert.equal(R.gorduraRFM(180, 0, 'M'), null);
   assert.equal(R.gorduraRFM(180, 40, 'M'), null);
 });
+
+/* ---------- Linha do tempo ---------- */
+
+test('linha do tempo: junta as refeições que não cabem separadas e mantém a ordem', () => {
+  const r = (id, h) => ({ id, min: R.minutos(h) });
+  const g = R.agruparPorHorario([r('c', '12:30'), r('a', '07:00'), r('b', '07:30'), r('d', '13:25')], 53);
+  assert.deepEqual(g.map((x) => x.itens.map((y) => y.id)), [['a', 'b'], ['c'], ['d']]);
+  // Uma corrente de refeições próximas não vira um grupo só: conta a partir da primeira.
+  const c = R.agruparPorHorario([r('a', '10:00'), r('b', '10:40'), r('c', '11:20')], 53);
+  assert.deepEqual(c.map((x) => x.itens.length), [2, 1]);
+  assert.deepEqual(R.agruparPorHorario([], 53), []);
+});
+
+test('linha do tempo: trecho do dia em horas cheias, com folga e dentro das 24 h', () => {
+  assert.deepEqual(R.faixaDoDia([R.minutos('07:00'), R.minutos('22:00')]), { ini: 360, fim: 1380 });
+  assert.deepEqual(R.faixaDoDia([R.minutos('00:05'), R.minutos('23:50')]), { ini: 0, fim: 1440 });
+  assert.deepEqual(R.faixaDoDia([R.minutos('12:00')], R.minutos('05:10')), { ini: 240, fim: 780 });
+  const curto = R.faixaDoDia([R.minutos('23:30')]);
+  assert.ok(curto.fim === 1440 && curto.fim - curto.ini >= 360);
+});
+
+test('horário arrastado: arredonda de 5 em 5 e não passa do dia', () => {
+  assert.equal(R.arredondarMinutos(452.4, 5), 450);
+  assert.equal(R.horaDeMinutos(805), '13:25');
+  assert.equal(R.horaDeMinutos(-10), '00:00');
+  assert.equal(R.horaDeMinutos(2000), '23:59');
+});
+
+/* ---------- Gráficos ---------- */
+
+test('escala do gráfico: marcas redondas dentro do domínio, sem quebrar com um valor só', () => {
+  const e = R.escalaBonita(74.2, 76.4);
+  assert.deepEqual(e.marcas, [75, 76]);
+  assert.ok(e.y0 < 74.2 && e.y1 > 76.4);
+  const k = R.escalaBonita(0, 584);
+  assert.deepEqual(k.marcas, [0, 200, 400, 600]);
+  const um = R.escalaBonita(15, 15);
+  assert.ok(um.y1 > um.y0 && um.marcas.length >= 1);
+  assert.deepEqual(R.escalaBonita(Infinity, -Infinity).marcas, []);
+});
+
+test('série por semana: blocos contados do fim, sem os vazios', () => {
+  const v = [1, 1, null, null, null, null, null, null, null, 4, 6, null, null, 8, 10, 12];
+  assert.deepEqual(R.agruparSerie(v, 7), [{ de: 0, ate: 1, media: 1 }, { de: 9, ate: 15, media: 8 }]);
+});
+
+test('leitura do gráfico: o dedo pega o ponto mais perto', () => {
+  assert.equal(R.maisPerto([0, 10, 20, 50], 16), 2);
+  assert.equal(R.maisPerto([0, 10, 20, 50], -30), 0);
+  assert.equal(R.maisPerto([0, 10, 20, 50], 400), 3);
+});
+
+/* ---------- Registro por foto ---------- */
+
+const ARROZ = { nome: 'Arroz branco cozido', quantidade_g: 150, calorias: 195, proteinas_g: 3.8, carboidratos_g: 42.3, gorduras_g: 0.4 };
+const resposta = (...alimentos) => JSON.stringify({ refeicao: 'Almoço', alimentos });
+
+test('foto: resposta no formato vira itens por 100 g', () => {
+  const r = R.lerRespostaFoto(resposta(ARROZ, { ...ARROZ, nome: 'Água', calorias: 0, proteinas_g: 0, carboidratos_g: 0, gorduras_g: 0 }));
+  assert.equal(r.erro, undefined);
+  assert.equal(r.itens.length, 2);
+  assert.deepEqual(r.itens[0], { nome: 'Arroz branco cozido', grams: 150, kcal_100g: 130, protein_100g: 2.533, carb_100g: 28.2, fat_100g: 0.267 });
+  assert.equal(r.itens[1].kcal_100g, 0);
+  assert.deepEqual(r.avisos, []);
+});
+
+test('foto: tolera cerca de código, texto em volta, aspas curvas, vírgula decimal e unidade', () => {
+  const texto = 'Claro! Aqui está:\n```json\n{“alimentos”: [{“nome”: “Frango”, "quantidade_g": "180 g", "calorias": "286,2", "proteinas_g": "57,6", "carboidratos_g": 0, "gorduras_g": "4.5",}]}\n```\nBom apetite {}';
+  const r = R.lerRespostaFoto(texto);
+  assert.equal(r.erro, undefined);
+  assert.equal(r.itens[0].grams, 180);
+  assert.equal(r.itens[0].kcal_100g, 159);
+  assert.equal(r.itens[0].protein_100g, 32);
+});
+
+test('foto: resposta inválida diz o que corrigir e não devolve itens', () => {
+  const erro = (t) => { const r = R.lerRespostaFoto(t); assert.equal(r.itens, undefined); return r.erro; };
+  assert.match(erro('  '), /Não há nada copiado/);
+  assert.match(erro('Parece arroz com feijão.'), /Não achei o JSON/);
+  assert.match(erro('{"alimentos": [{"nome": "Arroz"'), /cortada/);
+  assert.match(erro('{"alimentos": [{nome: Arroz}]}'), /erro de formato/);
+  assert.match(erro('Responda somente com um JSON neste formato: {}'), /próprio prompt/);
+  assert.match(erro('{"erro": "a foto mostra um gato"}'), /a foto mostra um gato/);
+  assert.match(erro('{"itens": 3}'), /lista "alimentos"/);
+  assert.match(erro(resposta()), /vazia/);
+  assert.match(erro(resposta({ ...ARROZ, nome: ' ' })), /sem nome/);
+  assert.match(erro(resposta({ ...ARROZ, calorias: undefined })), /Arroz branco cozido: falta informar as calorias/);
+  assert.match(erro(resposta({ ...ARROZ, proteinas_g: 'alta' })), /"proteinas_g" precisa ser um número/);
+  assert.match(erro(resposta({ ...ARROZ, gorduras_g: -2 })), /negativo/);
+  assert.match(erro(resposta({ ...ARROZ, quantidade_g: 0 })), /entre 1 e 5\.000 g/);
+  assert.match(erro(resposta({ ...ARROZ, calorias: 5000 })), /não cabem/);
+  assert.match(erro(resposta({ ...ARROZ, carboidratos_g: 400 })), /macros somam mais/);
+});
+
+test('foto: macros que não batem com as calorias passam com aviso', () => {
+  const r = R.lerRespostaFoto(resposta({ ...ARROZ, nome: 'Cerveja', quantidade_g: 350, calorias: 150, proteinas_g: 1, carboidratos_g: 12, gorduras_g: 0 }));
+  assert.equal(r.itens.length, 1);
+  assert.deepEqual(r.avisos, ['Cerveja']);
+});

@@ -4,7 +4,8 @@ App pessoal (PWA) para acompanhar um bulking leve no iPhone: peso, refeições p
 
 - **App:** HTML, CSS e JavaScript puro, sem framework e sem build. Publicado no GitHub Pages.
 - **Dados:** Supabase (Auth + Postgres + RLS), acessado direto do navegador. Funciona offline: grava primeiro no aparelho e sincroniza depois.
-- **`api/`:** uma FastAPI para o Garmin, notificações e registro de pratos pelo ChatGPT. O app funciona sem ela.
+- **Notificações:** Web Push enviado pelo próprio Supabase (Cron + Edge Function), com o app fechado.
+- **`api/`:** uma FastAPI só para o Garmin. O app funciona sem ela.
 
 ```
 index.html  style.css  app.js  regras.js  sw.js  manifest.json   → o app (estático)
@@ -13,9 +14,10 @@ dados/taco.json                                                 → tabela TACO 
 ferramentas/gerar_taco.py                                       → gera dados/taco.json
 tests/regras.test.js                                            → testes das regras (node --test)
 supabase/001_schema.sql  002_seed.sql  003_dietas.sql      → tabelas, RLS, dados iniciais e dietas
-supabase/004_rotina.sql                                        → agendamento de notificações
-api/                                                            → FastAPI (Garmin, push e pratos)
-.github/workflows/agendador.yml                                 → chama a api/ nos horários
+supabase/004_push.sql  005_gordura.sql                          → notificações e gordura corporal
+supabase/functions/lembretes-push/                              → Edge Function que envia o Web Push
+api/                                                            → FastAPI (Garmin)
+.github/workflows/agendador.yml                                 → sincroniza o Garmin a cada 30 min
 render.yaml                                                     → hospedagem da api/ no Render
 design/                                                         → telas de referência
 ```
@@ -39,7 +41,7 @@ node --test
 
 1. Crie um projeto em [supabase.com](https://supabase.com). Recomendo um projeto só para o BodyEvo, separado do FastRep; o plano gratuito permite dois.
 2. **SQL Editor › New query:** cole `supabase/001_schema.sql` e clique em **Run**. Pode rodar de novo sem problema.
-   Depois, do mesmo jeito, rode `supabase/003_dietas.sql` (tabelas `diets` e `diet_days`: cada dieta com metas e refeições próprias, e a dieta de cada dia). Sem ela o app funciona, mas guarda as dietas só no aparelho e avisa na tela Dietas; quando a tabela existir, ele envia sozinho.
+   Depois, do mesmo jeito, rode `supabase/003_dietas.sql` (planos: metas, refeições e período), `supabase/004_push.sql` (notificações, veja a seção 5) e `supabase/005_gordura.sql` (percentual de gordura). Sem a 003, o app guarda os planos só no aparelho e envia sozinho quando a tabela existir.
 3. **Authentication › Users › Add user › Create new user:** coloque seu e-mail e uma senha e marque **Auto Confirm User**. O login do app é por **e-mail e senha**; não precisa de SMTP, de template de e-mail nem de URLs de redirecionamento.
 4. **Authentication › Sign In / Providers:** desligue **Allow new users to sign up**. O app não cria contas; só o usuário do passo 3 entra.
 5. **Project Settings › API:** copie a *Project URL* e a chave **publishable** para o topo de `app.js`:
@@ -74,9 +76,9 @@ node --test
   ```
   Adicione a URL do túnel às *Redirect URLs* do Supabase enquanto estiver testando.
 
-## 4. `api/` (Garmin e notificações) no Render
+## 4. `api/` (Garmin) no Render
 
-O GitHub Pages não roda Python. A `api/` fica no **Render**, no plano gratuito com HTTPS. A hospedagem gratuita desliga a API quando ela fica parada, e o primeiro pedido depois disso leva cerca de 1 minuto. O GitHub Actions sincroniza o Garmin e serve de reserva para os lembretes do Supabase.
+O GitHub Pages não roda Python. A `api/` fica no **Render**, no plano gratuito com HTTPS. A hospedagem gratuita desliga a API quando ela fica parada, e o primeiro pedido depois disso leva cerca de 1 minuto. O GitHub Actions sincroniza o Garmin.
 
 1. Em [render.com](https://render.com), escolha **New › Blueprint** e aponte para o repositório. Ele lê o `render.yaml`.
 2. Preencha as variáveis (veja `api/.env.example`):
@@ -84,17 +86,15 @@ O GitHub Pages não roda Python. A `api/` fica no **Render**, no plano gratuito 
    - `RUMO_USER_ID`: seu UID, em Supabase › Authentication › Users.
    - `GARMIN_API_KEY`: gere a chave pessoal em *Garmin Connect › Configurações › Personal API Token* (`connect.garmin.com/app/settings/personalApiToken`). A chave aparece uma vez só; ela vence em 30, 90 ou 180 dias, ou em 1 ano.
    - `TOKEN_ENCRYPTION_KEY` (opcional, o mesmo esquema do JustRun): chave Fernet; pode ser **a mesma do JustRun**. Com ela, a `GARMIN_API_KEY` pode ser cadastrada cifrada (`python ferramentas/cifrar_chave_garmin.py` gera o texto `gAAAAA…`) e o token de 24 h vai cifrado para o `api_state`.
-   - `VAPID_PRIVATE_KEY` e `INTERNAL_TOKEN`: **já gerados** em `api/.env`, que fica fora do git. Copie de lá. A chave VAPID pública correspondente já está em `app.js`.
-   - `VAPID_SUBJECT`: `mailto:` com o seu e-mail.
+   - `INTERNAL_TOKEN`: **já gerado** em `api/.env`, que fica fora do git. Copie de lá.
 3. Copie a URL do serviço (ex.: `https://rumo-api.onrender.com`) para `API_URL` em `app.js` e aumente a `VERSAO` do `sw.js`.
 4. No GitHub, em **Settings › Secrets and variables › Actions**, crie os segredos `RUMO_API_URL` (a URL do passo 3) e `RUMO_INTERNAL_TOKEN` (o mesmo `INTERNAL_TOKEN`).
 5. Em **Actions › Agendador › Run workflow**, rode uma vez para testar.
 
 O agendador roda a cada 30 min, das 06:00 às 23:59 de São Paulo:
 - **Garmin:** grava `kcal_burned`, as ativas, o repouso e a hora em `daily_logs`. Ele **nunca** sobrescreve um gasto que você informou manualmente.
-- **Notificações:** pesagem no horário configurado (no dia de check-in, a mensagem inclui as medidas) e "Seu dia está pronto" no horário do resumo. Cada uma sai no máximo uma vez por dia.
 
-> Repositórios públicos sem nenhum commit por 60 dias têm os workflows agendados desligados pelo GitHub. Se as notificações pararem, reative em Actions.
+> Repositórios públicos sem nenhum commit por 60 dias têm os workflows agendados desligados pelo GitHub. Se o Garmin parar de sincronizar sozinho, reative em Actions. As notificações não dependem disso.
 
 Para rodar a API no computador:
 
@@ -116,7 +116,21 @@ O botão **Atualizar** (na caixa "Gastas" do Hoje, na folha do Peso e em Ajustes
 
 1. Instale o app na Tela de Início (iOS 16.4 ou mais novo).
 2. Em **Ajustes › Notificações neste aparelho**, toque em *Ativar* e permita.
-3. Os interruptores de Lembretes controlam o que a `api/` envia.
+3. Os interruptores de Lembretes controlam o que chega.
+
+| Aviso | Quando | Não chega se |
+|---|---|---|
+| Pesagem (às segundas, com o check-in) | 08:00 | o peso do dia já está anotado |
+| Calorias do dia | 22:00 | o dia já foi fechado |
+| Cada refeição do plano | no horário dela | a refeição já tem alimentos registrados |
+
+- **Mudou o horário, mudou o aviso.** Arrastar um cartão previsto na linha do tempo, ou editar o horário, grava em `meal_types.default_time`, e o próximo minuto do agendador já usa o valor novo.
+- **Fuso:** cada conta usa `settings.timezone`, que o app preenche com o fuso do aparelho.
+- **Sem repetição:** `notifications_sent` tem chave única por conta, aviso e dia.
+
+Como funciona: a cada minuto o Supabase Cron (`bodyevo-lembretes`) chama `bodyevo_disparar_push()`, que separa os lembretes vencidos e chama a Edge Function `lembretes-push`. Ela cifra e envia a todos os aparelhos da conta e apaga as inscrições vencidas.
+
+Para instalar em outro projeto: rode `supabase/004_push.sql` (o cabeçalho explica o segredo `bodyevo_vapid`, no Vault) e publique `supabase/functions/lembretes-push`. A chave VAPID pública fica em `app.js`. Para acompanhar, veja `notifications_sent` (colunas `entregue_em` e `resultado`) e `cron.job_run_details`. Para desligar: `select cron.unschedule('bodyevo-lembretes');`.
 
 ## Importar e exportar
 
@@ -143,38 +157,42 @@ O botão **Atualizar** (na caixa "Gastas" do Hoje, na folha do Peso e em Ajustes
 | `vendor/supabase.min.js` | supabase-js 2.45.4 | banco e login; a mesma versão do FastRep |
 | `vendor/xlsx.full.min.js` | SheetJS 0.20.3 (cdn.sheetjs.com) | importar e exportar .xlsx sem servidor; a 0.18.5 do npm tem falha conhecida ao ler arquivos |
 | `fonts/plus-jakarta-sans-latin-wght-normal.woff2` | @fontsource-variable 5.1.1 | fonte do design, pesos 200–800, licença OFL |
-| `api/requirements.txt` | FastAPI, uvicorn, httpx, pywebpush | só na `api/` |
+| `api/requirements.txt` | FastAPI, uvicorn, httpx, cryptography | só na `api/` |
 
-## Rotina diária e notificações
+## Rotina diária
 
-Ao abrir ou retomar o app, das 7h às 21h59 aparece a pesagem se ainda faltar. A partir das 22h o resumo tem prioridade, mesmo sem refeições. Cada tela automática aparece uma vez por dia, por conta e aparelho, no horário de São Paulo. Nas segundas o check-in de fita e dobra vem depois do diálogo diário. A numeração da semana continua seguindo o início do acompanhamento. O campo de gasto vazio preserva os dados existentes. Um valor informado e confirmado ao fechar o dia prevalece sobre o Garmin.
+Ao abrir ou retomar o app, das 7h às 21h59 aparece a pesagem, se ainda faltar. A partir das 22h o resumo tem prioridade, mesmo sem refeições. Cada tela automática aparece uma vez por dia, por conta e aparelho. Nas segundas, o check-in de fita e dobra vem depois do diálogo diário. O campo de gasto vazio preserva os dados existentes; um valor informado ao fechar o dia prevalece sobre o Garmin.
 
-Para ativar o agendamento no banco, publique a API e execute [004_rotina.sql](supabase/004_rotina.sql) no SQL Editor do Supabase como postgres. A migração habilita pg_cron e pg_net e ajusta o antigo horário padrão de 22h30 para 22h. Confira o endereço do Render no SQL caso use outro serviço. O job verifica os horários a cada minuto e só chama a API nos horários configurados. O código temporário na tabela privada api_state expira em três minutos. A API usa Web Push e a chave VAPID já configurada. A chave única de notifications_sent evita repetições com o GitHub Actions.
+## Linha do tempo das refeições
 
-Em Ajustes, ative as notificações no aparelho e confira os horários. O toque abre a pesagem ou o resumo. O envio fica limitado à conta RUMO_USER_ID. A entrega pode atrasar se o Render precisar acordar. Para verificar a execução, abra Cron no painel do projeto e confira o job bodyevo-lembretes e as respostas HTTP do pg_net. Para desativar apenas o agendamento no banco, execute `select cron.unschedule('bodyevo-lembretes');`.
+No fim da tela Hoje, as refeições aparecem numa escala vertical de horas.
 
-## Refeições e foto
+- **Toque** abre a refeição. **Segure e arraste** para mudar o horário, de 5 em 5 minutos; soltou, salvou, com *Desfazer* no aviso.
+- Numa refeição **prevista**, o arraste muda o horário no plano (e a notificação). Numa **já registrada**, muda só a hora daquele dia.
+- Refeições próximas demais viram uma **pasta**. O toque abre os cartões, cada um com *Mudar horário*.
+- O **+** no título adiciona à refeição mais provável para a hora.
 
-No botão **+**, as refeições com bandeira pertencem ao plano da data selecionada e aparecem primeiro. Selecione **Alimento** para itens individuais ou **Prato** para os totais da porção em gramas e kcal. Macros são opcionais. Os gráficos omitem os valores incompletos.
+## Registrar por foto
 
-Em **Foto**, copie o pedido, anexe a imagem no ChatGPT e cole o JSON de volta para revisar o prato antes de salvar. O BodyEvo não recebe a imagem e não chama a API da OpenAI.
+1. Em **+ › Foto**, escolha a refeição e toque em **Copiar prompt**.
+2. Envie o prompt com a foto para a IA que você usa e copie a resposta.
+3. Toque em **Colar resposta**. O app confere os dados e atualiza a refeição, com *Desfazer*. Se a refeição já tem alimentos, escolha entre juntar e substituir.
 
-Para envio automático em um [ambiente do ChatGPT compatível com MCP e escrita](https://help.openai.com/en/articles/12584461-connecting-custom-mcp-servers-in-chatgpt), conecte o servidor HTTPS `https://rumo-api-cnp3.onrender.com/mcp` com transporte Streamable HTTP, sem OAuth. Habilite a ferramenta `registrar_prato`. Em **Foto → Usar integração direta**, copie o pedido que contém o código temporário e envie com a imagem no chat com o conector habilitado. Confira o peso e as estimativas antes de autorizar a gravação. Ao voltar, a tela de espera consulta apenas o item reservado. Se a tela fechar, a sincronização normal também traz o prato.
-
-- `POST /pratos/pedido` exige o JWT do app e recebe dia em AAAA-MM-DD e refeicao (UUID ou null para Outros). O servidor valida a conta e a refeição antes de reservar o ID.
-- `POST /pratos` e a ferramenta MCP usam os mesmos dados de entrada. Exemplo de formato com um código fictício
+A resposta esperada (valores da porção, não por 100 g):
 
 ```json
-{"codigo":"00000000000000000000000000000000","nome":"Arroz com frango","gramas":350,"kcal":500,"proteina":30,"carboidrato":50,"gordura":20}
+{"refeicao":"Almoço","alimentos":[{"nome":"Arroz branco cozido","quantidade_g":150,"calorias":195,"proteinas_g":3.8,"carboidratos_g":42.3,"gorduras_g":0.4}]}
 ```
 
-O código autoriza uma única inclusão por até 15 minutos. Gerar outro substitui o anterior. Fechar a tela não invalida o código. Nunca envie chaves de serviço, senhas nem tokens de sessão ao chat.
+`lerRespostaFoto` (`regras.js`) aceita texto em volta, bloco de código e vírgula decimal. Recusa, dizendo o que falta, resposta cortada, campo ausente, número negativo e valores impossíveis para o peso. O BodyEvo não recebe a imagem e não chama nenhuma IA.
 
-## Evolução no plano
+As rotas `/pratos` e `/mcp` da `api/`, da antiga integração direta com o ChatGPT, continuam no código, mas o app não as usa mais.
 
-Escolha 7 dias, 30 dias ou o plano todo. Arraste o seletor de data para comparar o peso com as calorias e cada macro. Cada série tem sua escala. O ritmo compara as médias dos sete primeiros e dos sete últimos dias completos após pelo menos 14 dias.
+## Evolução
 
-Em **Gordura corporal**, a [fórmula RFM para adultos](https://pubmed.ncbi.nlm.nih.gov/30030479/) usa altura, cintura acima do quadril e sexo. O resultado é uma estimativa. As leituras e o perfil RFM ficam neste aparelho por conta e são perdidos ao limpar o armazenamento local. A medida abdominal do check-in continua separada.
+Todos os gráficos ficam nesta aba, em 7, 30, 90 dias ou todo o histórico. Deslize o dedo sobre uma curva para ler a data e o valor; ao soltar, os indicadores somem. O dia de hoje só entra nos gráficos de alimentação depois de terminar. Em períodos longos, as barras viram médias semanais.
+
+Em **Gordura corporal**, anote o percentual medido ou só a cintura: a [fórmula RFM para adultos](https://pubmed.ncbi.nlm.nih.gov/30030479/) estima o resto com altura e sexo. As medidas ficam em `daily_logs` (`waist_cm`, `body_fat_pct`). A medida abdominal do check-in continua separada.
 
 Testes locais com as dependências de api/ instaladas
 

@@ -24,10 +24,6 @@ services:
         sync: false
       - key: TOKEN_ENCRYPTION_KEY    # Fernet; a mesma do JustRun serve
         sync: false
-      - key: VAPID_PRIVATE_KEY
-        sync: false
-      - key: VAPID_SUBJECT
-        sync: false
       - key: INTERNAL_TOKEN
         sync: false
       - key: ALLOWED_ORIGINS

@@ -153,13 +153,27 @@ async function sairDaConta() {
   if (!MODO_LOCAL) await sb.auth.signOut().catch(() => {});
 }
 
-/** Chamada à api/ (Garmin). O app nunca depende dela: se falhar, o valor manual continua valendo. */
-async function buscarPrato(id) {
-  const { data, error } = await sb.from('meal_entries').select('*').eq('id', id).maybeSingle();
+/* Notificações: a inscrição deste aparelho (bodyevo_registrar_push passa o aparelho para a conta
+   atual) e o envio de teste. Os lembretes saem do Supabase (supabase/004_push.sql). */
+async function registrarPush(sub) {
+  const j = sub.toJSON();
+  const { error } = await sb.rpc('bodyevo_registrar_push', { p_endpoint: j.endpoint, p_p256dh: j.keys.p256dh, p_auth: j.keys.auth });
+  if (error) throw error;
+}
+
+async function apagarPush(endpoint) {
+  const { error } = await sb.from('push_subscriptions').delete().eq('endpoint', endpoint);
+  if (error) throw error;
+}
+
+/** Pede uma notificação de verdade para os aparelhos da conta. Devolve quantos são. */
+async function testarPush() {
+  const { data, error } = await sb.rpc('bodyevo_testar_push');
   if (error) throw error;
   return data;
 }
 
+/** Chamada à api/ (Garmin). O app nunca depende dela: se falhar, o valor manual continua valendo. */
 async function chamarApi(caminho, corpo) {
   const token = await tokenAtual();
   const ctrl = new AbortController();
@@ -570,8 +584,9 @@ function criarSemente(uid) {
     settings: {
       user_id: uid, display_name: 'Rafael', start_date: inicio, start_weight_kg: 74.0, target_weight_kg: 80.0,
       gain_min_kg: 0.10, gain_ideal_kg: 0.25, gain_max_kg: 0.40, kcal_adjust: 175, skinfold_limit_mm: 1.0,
-      surplus_band_min: 200, surplus_band_max: 300, summary_time: '22:00', weigh_reminder_time: '07:00',
-      manual_burn_fallback: true, remind_weigh: true, remind_checkin: true, remind_summary: true,
+      surplus_band_min: 200, surplus_band_max: 300, summary_time: '22:00', weigh_reminder_time: '08:00',
+      manual_burn_fallback: true, remind_weigh: true, remind_checkin: true, remind_summary: true, remind_meals: true,
+      timezone: 'America/Sao_Paulo',
     },
     kcal_targets: [{ id: novoId(), user_id: uid, effective_from: inicio, kcal: 2900, reason: 'Plano inicial' }],
     macro_goals: [
@@ -601,8 +616,9 @@ const estado = {
   data: R.hojeSP(),     // dia escolhido no Hoje (tira dos últimos 7 dias)
   refeicao: null,       // { mealId, data } — tela Refeição
   editandoItens: false,
+  planoAba: 0,          // aba Plano: 0 Planos · 1 Semana
   semana: null,         // semana escolhida no Resumo da semana
-  evoModo: 0,           // 0 Diário · 1 Semanal · 2 Até a meta
+  evoPeriodo: 1,        // PERIODOS: 0 7 dias · 1 30 dias · 2 90 dias · 3 tudo
   alimentos: { busca: '', ordem: 0 },
   alimento: null,       // rascunho do formulário Novo/Editar alimento
   metas: null,          // rascunho das metas de macros
@@ -732,9 +748,21 @@ function horaDe(ts) { return ts ? R.horaSP(new Date(ts)) : null; }
 
 /* ---------- Toque e vibração ---------- */
 
-/* navigator.vibrate não existe no Safari do iPhone; lá a resposta tátil vem do <input switch>. */
+/* navigator.vibrate não existe no Safari do iPhone. Lá, ligar um <input switch> pelo rótulo dá o
+   toque tátil do sistema (iOS 17.4+): usa um interruptor que nunca aparece. */
+const IOS = /iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 function vibrar(ms = 10) {
-  try { if (typeof navigator.vibrate === 'function') navigator.vibrate(ms); } catch (e) { /* sem suporte */ }
+  try {
+    if (typeof navigator.vibrate === 'function') { navigator.vibrate(ms); return; }
+    if (!IOS) return;
+    const rotulo = document.createElement('label');
+    rotulo.setAttribute('aria-hidden', 'true');
+    rotulo.style.display = 'none';
+    rotulo.innerHTML = '<input type="checkbox" switch>';
+    document.head.appendChild(rotulo);
+    rotulo.click();
+    rotulo.remove();
+  } catch (e) { /* sem suporte */ }
 }
 
 /* ---------- Ícones (SVG inline, traço de 1,9 px) ---------- */
@@ -755,6 +783,7 @@ const P = {
   atualizar: '<path d="M20 12a8 8 0 1 1-2.3-5.6"/><path d="M20 4v4h-4"/>',
   info: '<circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/>',
   gota: '<path d="M12 3.5c3 3.6 5.5 6.6 5.5 10a5.5 5.5 0 0 1-11 0c0-3.4 2.5-6.4 5.5-10z"/>',
+  evolucao: '<path d="M3.5 15.5 9 10l4 3.5 7-8"/><path d="M15.5 5.5H20V10"/><path d="M3.5 20h17"/>',
   relogio: '<circle cx="12" cy="12" r="6"/><path d="M9 3.5h6M9 20.5h6M12 9.5V12l1.5 1.5"/>',
   importar: '<path d="M12 15V4M7 9l5-5 5 5M5 20h14"/>',
   exportar: '<path d="M12 4v11M7 10l5 5 5-5M5 20h14"/>',
@@ -772,6 +801,7 @@ const P = {
   prato: '<circle cx="12" cy="13" r="7.5"/><circle cx="12" cy="13" r="3.5"/><path d="M12 3v2"/>',
   lista: '<path d="M9 6h11M9 12h11M9 18h11"/><path d="m3.5 6 1.2 1.2L7 5M3.5 12l1.2 1.2L7 11M3.5 18l1.2 1.2L7 17"/>',
   trocar: '<path d="m8 9.5 4-4 4 4M8 14.5l4 4 4-4"/>',
+  colar: '<rect x="5" y="5" width="14" height="16" rx="3"/><path d="M9 5V4.2A1.2 1.2 0 0 1 10.2 3h3.6A1.2 1.2 0 0 1 15 4.2V5M12 10v6M9.5 13.5 12 16l2.5-2.5"/>',
   copiar: '<rect x="8" y="8" width="12" height="12" rx="3"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/>',
 };
 const PONTOS = '<svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5.5" cy="12" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="18.5" cy="12" r="1.8"/></svg>';
@@ -1309,6 +1339,12 @@ function chaveHTML(id, ligado, attrs = '') {
   return `<input type="checkbox" switch role="switch" class="chave" id="${id}" ${ligado ? 'checked' : ''} ${attrs}>`;
 }
 
+/** Move a seleção de um segmentado já na tela (o indicador desliza). */
+function moverSegmentado(seg, i) {
+  $('.seg-ind', seg).style.transform = `translateX(${i * 100}%)`;
+  $$('.seg-btn', seg).forEach((b, k) => b.setAttribute('aria-pressed', String(k === i)));
+}
+
 function syncHTML() { return '<button type="button" class="sync num" data-acao="sync"></button>'; }
 
 /* ---------- 4a. Entrar ---------- */
@@ -1443,12 +1479,14 @@ function entrar(user) {
     history.replaceState({ tela: 'hoje' }, '', '#hoje');
     mostrar('hoje', { animar: false });
   }
-  sincronizar({ forcar: true }).then(verificarRotina);
+  pushConferido = false;
+  sincronizar({ forcar: true }).then(() => { migrarRFM(); verificarRotina(); conferirPush(); });
 }
 
 async function sair() {
   if (fila.length && !confirm(`Há ${fila.length} alteração(ões) ainda não enviadas. Se sair agora, elas se perdem. Sair mesmo assim?`)) return;
   if ((soLocal.diets || soLocal.diet_days) && cache.diets.length && !confirm('Suas dietas estão só neste aparelho (falta rodar supabase/003_dietas.sql). Se sair agora, elas se perdem. Sair mesmo assim?')) return;
+  await soltarPush();
   await sairDaConta();
   cache = cacheVazio(); fila = []; usuario = null; soLocal = {};
   store.apagar(CHAVES.usuario); store.apagar(CHAVES.soLocal); gravarCache(); gravarFila();
@@ -1471,6 +1509,7 @@ function macroIncompleto(data, macro) {
 function renderHoje() {
   const el = $('#hoje');
   if (!cache.settings) { el.innerHTML = carregandoHTML(); atualizarSync(); return; }
+  if (lt.arrastando) return;   // com um cartão no ar, a tela é refeita ao soltar
   const c = cfg();
   const hoje = R.hojeSP();
   if (estado.data > hoje) estado.data = hoje;
@@ -1555,8 +1594,6 @@ function renderHoje() {
   const dietaHoje = dietaDoDia(data);
   const titulo = w >= 1 ? `Semana ${w}` : `Começa em ${diaMes(c.inicio)}`;
 
-  // A linha do tempo é refeita a cada render: guarda a rolagem para não pular.
-  const rolagemAntes = $('.lt-rolagem', el) ? $('.lt-rolagem', el).scrollLeft : null;
   const entrada = estado.entradaEnergia || 0;
   estado.entradaEnergia = 0;
 
@@ -1607,14 +1644,8 @@ function renderHoje() {
       <p class="dica dica-leve">${ic(P.alvo, 18)}<span>${dica}</span></p>
     </section>
 
-    <div class="secao-titulo"><h2 class="h2-20">Refeições</h2>
-      <button type="button" class="link hit" data-acao="ir" data-tela="alimentos">Meus alimentos</button></div>
-    <div class="lt-slot"></div>
-    ${refeicoesVerticalHTML(data)}
-    <button type="button" class="btn-fantasma press" data-acao="editar-refeicoes">${ic(P.mais, 18, 2)}${dietaHoje ? 'Refeição extra ou editar as refeições do plano' : 'Criar um plano com as suas refeições'}</button>
-
     ${checkin}
-    <div class="grupo-hoje mt4">
+    <div class="grupo-hoje">
       <button type="button" class="linha-hoje" data-acao="abrir-peso">
         <span class="icone-40 icone-violeta">${ic(P.balanca, 20)}</span>
         <span class="cl-texto"><span class="peso-linha"><span class="cl-titulo">${ehHoje ? 'Peso hoje' : 'Peso do dia'}</span>
@@ -1626,10 +1657,13 @@ function renderHoje() {
         <span class="icone-40 icone-neutro">${ic(P.lua, 20)}</span>
         <span class="cl-texto"><span class="cl-titulo">Fechar o dia</span><span class="cl-sub">${subFechar}</span></span>
         <span class="chevron">${ic(P.avancar, 18, 2.2)}</span></button>
-    </div>`;
+    </div>
+
+    ${linhaDoTempoHTML(data)}`;
   el.dataset.data = data;
-  montarLinhaDoTempo(el, rolagemAntes);
+  ajustarMarcas();
   atualizarSync();
+  atualizarPasta();
 
   if (entrada) entrarEnergia(entrada);
   else if (antes && antes.anel !== null) animarValores(el, antes);
@@ -1742,29 +1776,24 @@ function moverNoSeletor(passo) {
   if (alvo) alvo.focus();
 }
 
-/** Horário real da refeição: o do primeiro item salvo (null se ainda não comeu). */
+/** Horário real da refeição: o do primeiro item salvo (null se ainda não comeu).
+    Um registro feito em outro dia não diz a que horas foi: vale o horário da refeição. */
 function horaReal(itens) {
-  return itens.length && itens[0].created_at ? horaDe(itens[0].created_at) : null;
+  const e = itens[0];
+  if (!e || !e.created_at) return null;
+  if (R.hojeSP(new Date(e.created_at)) !== e.date) return (derivados().refeicoes.get(e.meal_type_id) || {}).default_time || '12:00';
+  return horaDe(e.created_at);
 }
 
-/* ---------- Linha do tempo (rolagem horizontal pelos dias) ----------
-   Cada dia ocupa a faixa das 4h às 24h e mostra só as refeições que já têm alimentos,
-   no horário real. Os horários sugeridos ficam na lista vertical logo abaixo.
-   Rolar até outro dia escolhe esse dia na tela. */
-
-const LT_PX_HORA = 96;            // escala: 1 hora = 96 px
-const LT_INICIO = 4 * 60;         // o dia começa às 4h na linha
-const LT_DIA_PX = ((24 * 60 - LT_INICIO) / 60) * LT_PX_HORA;
-const LT_DIAS = 30;               // quantos dias para trás dá para rolar
-// Medidas da área (as mesmas de --lt-* no style.css)
-const LT_ALTURA = 276;            // altura de cada dia
-const LT_TRILHO_Y = 40;           // trilho acima do eixo de horas
-const LT_FOLGA = 56;              // espaço da ligação entre o trilho e os cartões
-const LT_CARTAO = 140;            // largura do cartão de cada refeição
-const LT_VAO = 8;                 // espaço mínimo entre cartões
-const LT_INTERVALO_MIN = 64;      // largura mínima (px) para o intervalo caber no trilho
-// alvos: centro (px na faixa) de cada cartão, para os botões de refeição anterior/próxima
-const lt = { programado: false, timer: 0, alvos: [] };
+/** Momento de um item novo: hoje, agora; em outro dia, junto dos que já estão lá ou no horário da refeição. */
+function momentoDoRegistro(data, mealId) {
+  if (data === R.hojeSP()) return new Date().toISOString();
+  const itens = itensDaRefeicao(data, mealId || OUTROS);
+  const ultimo = itens[itens.length - 1];
+  if (ultimo && ultimo.created_at) return new Date(new Date(ultimo.created_at).getTime() + 1000).toISOString();
+  const m = derivados().refeicoes.get(mealId);
+  return new Date(`${data}T${(m && m.default_time) || '12:00'}:00-03:00`).toISOString();   // São Paulo
+}
 
 /** Duração em minutos → '45min', '3h', '3h10', '1d 4h'. */
 function duracaoCurta(min) {
@@ -1775,19 +1804,10 @@ function duracaoCurta(min) {
   return m ? `${h}h${String(m).padStart(2, '0')}` : `${h}h`;
 }
 
-/** Duração por extenso para leitores de tela. */
-function duracaoLonga(min) {
-  min = Math.max(0, Math.round(min));
-  const h = Math.floor(min / 60), m = min % 60;
-  const ph = h ? `${h} ${h === 1 ? 'hora' : 'horas'}` : '';
-  const pm = m ? `${m} ${m === 1 ? 'minuto' : 'minutos'}` : '';
-  return [ph, pm].filter(Boolean).join(' e ') || '0 minutos';
-}
-
 /** Minutos desde a última refeição registrada até agora (procura nos dias anteriores). null se nenhuma. */
 function minutosDesdeUltima(hoje) {
   const agora = R.minutos(R.horaSP());
-  for (let k = 0; k <= LT_DIAS; k++) {
+  for (let k = 0; k <= 7; k++) {
     const d = R.somarDias(hoje, -k);
     let ultima = null;
     refeicoesDoDia(d).forEach((m) => {
@@ -1802,227 +1822,395 @@ function minutosDesdeUltima(hoje) {
   return null;
 }
 
-function ltDias(hoje) {
-  let ini = R.somarDias(hoje, -LT_DIAS);
-  if (estado.data < ini) ini = estado.data;
-  const dias = [];
-  for (let d = ini; d <= hoje; d = R.somarDias(d, 1)) dias.push(d);
-  return dias;
-}
+/* ---------- Molas ----------
+   Amortecimento e resposta, como na Apple. O movimento sai em quadros para a WAAPI: parte do
+   valor de agora, herda a velocidade do dedo e roda fora da thread principal. */
 
-const ltX = (min) => (Math.max(LT_INICIO, Math.min(24 * 60, min)) - LT_INICIO) / 60 * LT_PX_HORA;
-
-/**
- * Um dia da linha do tempo: um cartão por refeição registrada, no horário real, com kcal e
- * macros. Tocar abre a refeição; segurar muda o horário ou apaga.
- */
-function ltDiaHTML(iso, hoje, sel, idx = 0) {
-  const ehHoje = iso === hoje;
-  const pontos = refeicoesDoDia(iso).map((m) => {
-    const itens = itensDaRefeicao(iso, m.id);
-    const hora = horaReal(itens);
-    if (!hora) return null;
-    return { m, hora, x: ltX(R.minutos(hora)), t: R.somarItens(itens) };
-  }).filter(Boolean).sort((a, b) => a.x - b.x);
-
-  // Uma fileira só: cada cartão tenta ficar centrado no seu horário; se bater no vizinho,
-  // desliza para o lado (ida empurra para a direita, volta segura no fim do dia).
-  // A ligação em cotovelo mostra o horário exato, então o cartão pode sair do lugar sem confundir.
-  const esq = pontos.map((p) => p.x - LT_CARTAO / 2);
-  for (let i = 0; i < esq.length; i++) esq[i] = Math.max(esq[i], 6, i ? esq[i - 1] + LT_CARTAO + LT_VAO : -Infinity);
-  for (let i = esq.length - 1; i >= 0; i--) {
-    const lim = i < esq.length - 1 ? esq[i + 1] - LT_CARTAO - LT_VAO : LT_DIA_PX - LT_CARTAO - 6;
-    esq[i] = Math.min(esq[i], lim);
+/** Anima de `de` até 0. quadro(x) devolve o estilo de cada instante; v em unidades por segundo. */
+function mola(el, { de, v = 0, amort = 1, resp = 0.35, eps = 0.3 }, quadro) {
+  const w = (2 * Math.PI) / resp;
+  const wd = w * Math.sqrt(Math.max(1e-6, 1 - amort * amort));
+  const x = amort >= 1
+    ? (t) => (de + (v + w * de) * t) * Math.exp(-w * t)
+    : (t) => Math.exp(-amort * w * t) * (de * Math.cos(wd * t) + ((v + amort * w * de) / wd) * Math.sin(wd * t));
+  const quadros = [];
+  for (let i = 0; i < 90; i++) {
+    const t = i / 60;
+    quadros.push(quadro(x(t)));
+    if (i > 6 && Math.abs(x(t)) < eps && Math.abs(x(t + 1 / 60)) < eps) break;
   }
-  esq.forEach((e) => lt.alvos.push(idx * LT_DIA_PX + e + LT_CARTAO / 2));
-  const yTrilho = LT_ALTURA - LT_TRILHO_Y - 2;            // centro do trilho (4 px)
-  const yCartao = LT_ALTURA - LT_TRILHO_Y - 4 - LT_FOLGA;  // base dos cartões
-  const ligacoes = pontos.map((p, i) => {
-    const ax = Math.max(esq[i] + 16, Math.min(esq[i] + LT_CARTAO - 16, p.x));
-    return `<path d="M${p.x.toFixed(1)} ${yTrilho - 7}V${yTrilho - 18}L${ax.toFixed(1)} ${yCartao - 1}"/>`;
-  }).join('');
-  const cartoes = pontos.map((p, i) => {
-    const nome = esc(p.m.name);
-    const corpo = `<span class="ltc-topo"><span class="ltc-nome">${nome}</span><span class="ltc-hora num">${p.hora}</span></span>
-         <span class="ltc-kcal num">${fmt.int(p.t.kcal)}<small> kcal</small></span>
-         <span class="ltc-macros num">${macrosIcHTML(p.t, { int: true, g: false, tam: 11 })}</span>`;
-    const rotulo = `${nome}, às ${p.hora}: ${fmt.int(p.t.kcal)} kcal, proteína ${fmt.int(p.t.p)} g, carboidrato ${fmt.int(p.t.c)} g, gordura ${fmt.int(p.t.g)} g. Toque para editar; segure para mudar o horário ou apagar.`;
-    return `<li class="lt-item is-real" style="--x:${p.x.toFixed(1)}px;--esq:${esq[i].toFixed(1)}px">
-      <span class="lt-bola" aria-hidden="true"></span>
-      <button type="button" class="lt-cartao press" data-acao="abrir-refeicao" data-meal="${p.m.id}" data-data="${iso}" aria-label="${rotulo}">${corpo}</button></li>`;
-  }).join('');
-
-  // Intervalos no trilho: quanto tempo passou entre uma refeição e a seguinte.
-  const intervalo = (x1, x2, min, rot) => (x2 - x1 >= LT_INTERVALO_MIN
-    ? `<span class="lt-intervalo num" style="left:${((x1 + x2) / 2).toFixed(1)}px" aria-label="${rot}">${duracaoCurta(min)}</span>` : '');
-  let intervalos = pontos.slice(1).map((p, i) => {
-    const min = R.minutos(p.hora) - R.minutos(pontos[i].hora);
-    return intervalo(pontos[i].x, p.x, min, `${duracaoLonga(min)} entre ${esc(pontos[i].m.name)} e ${esc(p.m.name)}`);
-  }).join('');
-
-  let horas = '';
-  for (let h = LT_INICIO / 60; h <= 23; h++) horas += `<span class="lt-marca num" style="left:${ltX(h * 60)}px">${h}h</span>`;
-  // "Agora": o trecho já passado preenche o trilho e uma etiqueta marca o ponto no eixo.
-  let agora = '';
-  let agoraEixo = '';
-  if (ehHoje) {
-    const x = ltX(R.minutos(R.horaSP()));
-    agora = `<span class="lt-feito" style="transform:scaleX(${(x / LT_DIA_PX).toFixed(4)})"></span>`;
-    // Tempo desde a última refeição: logo acima do trilho, em cima da etiqueta do agora.
-    const desde = minutosDesdeUltima(hoje);
-    const rot = desde === null ? '' : `${duracaoLonga(desde)} desde a última refeição`;
-    agoraEixo = `<span class="lt-agora num" style="left:${x.toFixed(1)}px"${rot ? ` aria-label="Agora, ${R.horaSP()}. ${rot}"` : ''}>agora ${R.horaSP()}</span>`;
-    if (desde !== null) intervalos += `<span class="lt-desde num" style="left:${Math.max(60, x).toFixed(1)}px" aria-hidden="true">${duracaoCurta(desde)} sem comer</span>`;
-  }
-  const svg = `<svg class="lt-ligacoes" width="${LT_DIA_PX}" height="${LT_ALTURA}" viewBox="0 0 ${LT_DIA_PX} ${LT_ALTURA}" aria-hidden="true">${ligacoes}</svg>`;
-  const tot = totaisDo(iso);
-  const peso = derivados().pesos[iso];
-  const p = partesData(iso);
-  // Dia sem nada registrado: um recado no meio da parte que aparece na tela.
-  const vazio = pontos.length ? '' : `<p class="lt-vazio" style="left:${(ltCentroDe(iso, hoje, [iso])).toFixed(1)}px">${ehHoje ? 'Nenhuma refeição registrada ainda' : 'Nenhuma refeição registrada'}</p>`;
-  return `<section class="lt-dia${iso === sel ? ' is-sel' : ''}" data-dia="${iso}" style="width:${LT_DIA_PX}px" aria-label="${dataLonga(iso)}">
-    <header class="lt-dia-rot">
-      <span class="lt-dia-l1"><span class="lt-dia-nome">${ehHoje ? 'Hoje' : `${DIAS_CURTOS[p.dow]}, ${diaMes(iso)}`}</span>
-        <span class="lt-dia-kcal num">${fmt.int(tot.kcal)} <small>/ ${fmt.int(metaKcalEm(iso))} kcal</small></span></span>
-      <span class="lt-dia-l2 num">${macrosIcHTML(tot, { int: true })}${peso !== undefined ? `<span>${fmt.d1(peso)} kg</span>` : ''}</span>
-    </header>
-    ${svg}${vazio}
-    <ol class="lt-itens">${cartoes}</ol>
-    <div class="lt-trilho">${agora}</div>
-    ${intervalos}
-    <div class="lt-eixo" aria-hidden="true">${horas}${agoraEixo}</div>
-  </section>`;
+  quadros.push(quadro(0));
+  return el.animate(quadros, { duration: ((quadros.length - 1) * 1000) / 60, easing: 'linear' });
 }
 
-/** Posição (px) que deve ficar no centro para mostrar um dia: agora, ou o meio das refeições. */
-function ltCentroDe(iso, hoje, dias) {
-  const i = dias.indexOf(iso);
-  let min = 13 * 60;
-  if (iso === hoje) min = R.minutos(R.horaSP());
-  else {
-    const hs = entradasDo(iso).map((e) => horaDe(e.created_at)).filter(Boolean).map(R.minutos);
-    if (hs.length) min = (Math.min(...hs) + Math.max(...hs)) / 2;
-  }
-  return i * LT_DIA_PX + ltX(min);
-}
+/* ---------- Linha do tempo das refeições (vertical) ----------
+   Uma escala de horas, com cada refeição no seu horário: registrada (horário real), prevista
+   pelo plano ou vazia (horário da refeição). Tocar abre. Segurar levanta o cartão: arrastar muda
+   o horário, soltar sem mover abre o menu. Refeições próximas demais viram uma pasta. */
 
-function montarLinhaDoTempo(el, rolagemAntes) {
-  const slot = $('.lt-slot', el);
-  if (!slot) return;
-  const hoje = R.hojeSP();
-  const dias = ltDias(hoje);
-  lt.alvos = [];
-  const faixa = dias.map((d, i) => ltDiaHTML(d, hoje, estado.data, i)).join('');
-  slot.outerHTML = `<section class="linha-tempo" aria-label="Linha do tempo das refeições. Role para os lados para ver outros dias.">
-    <button type="button" class="lt-voltar press" data-acao="lt-agora" aria-label="Voltar para agora">${ic(P.relogio, 14, 2.3)}Agora</button>
-    <button type="button" class="lt-pular press" data-acao="lt-pular" data-passo="-1" aria-label="Refeição anterior">${ic(P.voltar, 16, 2.4)}</button>
-    <button type="button" class="lt-pular is-dir press" data-acao="lt-pular" data-passo="1" aria-label="Próxima refeição">${ic(P.avancar, 16, 2.4)}</button>
-    <div class="lt-rolagem"><div class="lt-faixa" style="width:${dias.length * LT_DIA_PX}px">${faixa}</div></div>
-  </section>`;
-  const rol = $('.lt-rolagem', el);
-  const largura = rol.clientWidth || Math.min(window.innerWidth, 480) - 32;
-  const alvo = Math.max(0, ltCentroDe(estado.data, hoje, dias) - largura / 2);
-  if (rolagemAntes === null) rol.scrollLeft = alvo;
-  else {
-    rol.scrollLeft = rolagemAntes;
-    if (estado.ltSeguir && Math.abs(alvo - rolagemAntes) > 1) {   // o dia mudou pelo cartão de energia: a linha acompanha
-      lt.programado = true;
-      rol.scrollTo({ left: alvo, behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
-    }
-  }
-  estado.ltSeguir = false;
-  // "Agora" aparece quando a linha está longe do horário atual (ou noutro dia).
-  const voltar = $('.lt-voltar', el);
-  const xAgora = ltCentroDe(hoje, hoje, dias);
-  const mostrarVoltar = () => {
-    const longe = estado.data !== hoje || Math.abs(rol.scrollLeft + rol.clientWidth / 2 - xAgora) > rol.clientWidth * 0.4;
-    voltar.classList.toggle('is-visivel', longe);
-    // Setas laterais: só aparecem se houver refeição daquele lado.
-    $$('.lt-pular', el).forEach((b) => b.classList.toggle('is-visivel', ltAlvo(rol, Number(b.dataset.passo)) !== null));
-  };
-  mostrarVoltar();
-  rol.addEventListener('scroll', () => {
-    mostrarVoltar();
-    clearTimeout(lt.timer);
-    lt.timer = setTimeout(() => {
-      if (lt.programado) { lt.programado = false; return; }
-      const meio = rol.scrollLeft + rol.clientWidth / 2;
-      const dia = dias[Math.max(0, Math.min(dias.length - 1, Math.floor(meio / LT_DIA_PX)))];
-      if (dia && dia !== estado.data) { estado.data = dia; vibrar(5); renderHoje(); }
-    }, 160);
-  }, { passive: true });
-}
+const LT_PPM = 68 / 60;           // 1 hora = 68 px (--lt-ppm em style.css)
+const LT_CARTAO = 56;             // altura do cartão de uma linha (--lt-cartao)
+const LT_CARTAO_2 = 72;           // com duas linhas de alimentos
+const LT_VAO = 4;                 // espaço mínimo entre cartões
+const LT_PASSO = 5;               // o arraste encaixa de 5 em 5 minutos
+const LT_PERTO = (LT_CARTAO + LT_VAO) / LT_PPM;   // menos que isso (em minutos) não cabe: agrupa
+const lt = { arrastando: false, pendente: false };
 
-/** Centro (px) do cartão de refeição mais próximo para o lado pedido (-1 esquerda, 1 direita). */
-function ltAlvo(rol, passo) {
-  const meio = rol.scrollLeft + rol.clientWidth / 2;
-  const max = rol.scrollWidth - rol.clientWidth;
-  // Um alvo que a rolagem não consegue centralizar (perto das pontas) conta como já alcançado.
-  const pos = (a) => Math.max(0, Math.min(max, a - rol.clientWidth / 2)) + rol.clientWidth / 2;
-  const lado = lt.alvos.filter((a) => (passo > 0 ? pos(a) > meio + 2 : pos(a) < meio - 2));
-  if (!lado.length) return null;
-  return passo > 0 ? Math.min(...lado) : Math.max(...lado);
-}
-
-/* ---------- Refeições do dia em linha do tempo vertical ----------
-   Todas as refeições do dia, na ordem dos horários sugeridos (à esquerda). Registrada = cartão
-   cheio com kcal e macros; sem alimentos = tracejado com "Adicionar". A refeição do horário
-   atual só fica com o tracejado mais forte. Tocar abre; segurar muda o horário ou apaga. */
-
-function refeicoesVerticalHTML(data) {
-  const lista = refeicoesDoDia(data);
-  const atual = data === R.hojeSP() ? refeicaoAgora(lista) : null;
-  const linhas = lista.map((m) => {
+/** Refeições do dia com o que a linha do tempo mostra. */
+function refeicoesNaLinha(data) {
+  return refeicoesDoDia(data).map((m) => {
     const itens = itensDaRefeicao(data, m.id);
-    const ordem = m.default_time || horaReal(itens);
-    return { m, itens, min: ordem ? R.minutos(ordem) : 24 * 60 + 1 };
+    const plano = itens.length ? null : planoDaRefeicao(data, m.id);
+    const tipo = itens.length ? 'real' : plano ? 'prevista' : 'vazia';
+    const hora = (itens.length ? horaReal(itens) : m.default_time) || '12:00';
+    const lista = itens.length ? itens : plano ? plano.itens : [];
+    return { id: m.id, nome: m.name, tipo, hora, min: R.minutos(hora), kcal: R.somarItens(lista).kcal,
+      alimentos: [...new Set(lista.map((e) => nomeCurto(e.food_name) || 'Alimento'))].join(', ') };
   }).sort((a, b) => a.min - b.min);
-  if (!linhas.length) return '';
+}
 
-  const html = linhas.map(({ m, itens }) => {
-    const nome = esc(m.name);
-    const art = artigo(m.name);
-    const tempo = `<span class="ltv-tempo" aria-hidden="true"><span class="ltv-hora num">${m.default_time || ''}</span></span>
-      <span class="ltv-ponto" aria-hidden="true"></span>`;
-    const plano = !itens.length ? planoDaRefeicao(data, m.id) : null;
-    if (plano) {
-      const ehAgora = atual && atual.id === m.id;
-      const t = R.somarItens(plano.itens);
-      const n = plano.itens.length;
-      const entrou = estado.desconfirmou === m.id ? ' entrou' : '';
-      return `<li class="ltv-item is-prevista${ehAgora ? ' is-agora' : ''}">${tempo}
-      <div class="ltv-cartao is-prevista${entrou}">
-        <button type="button" class="ltv-corpo press" data-acao="abrir-refeicao" data-meal="${m.id}" data-data="${data}"
-          aria-label="${nome}, prevista na dieta: ${n} ${n === 1 ? 'alimento' : 'alimentos'}, ${fmt.int(t.kcal)} kcal. Toque para conferir. Segure para mudar o horário.">
-          <span class="ltv-l1"><span class="ltv-nome">${nome}</span><span class="ltv-kcal num">${fmt.int(t.kcal)}<small> kcal</small></span></span>
-          <span class="ltv-prevista">Prevista · ${n} ${n === 1 ? 'alimento' : 'alimentos'}</span>
-        </button>
-        <button type="button" class="ltv-mais ltv-ok press" data-acao="plano-confirmar" data-meal="${m.id}" data-data="${data}"
-          aria-label="Confirmar que comeu ${art} ${esc(minuscula(m.name))} como na dieta"><span>${ic(P.check, 18, 2.6)}</span></button>
-      </div></li>`;
-    }
-    if (!itens.length) {
-      const ehAgora = atual && atual.id === m.id;
-      return `<li class="ltv-item${ehAgora ? ' is-agora' : ''}">${tempo}
-        <button type="button" class="ltv-cartao is-vazia press" data-acao="abrir-add" data-meal="${m.id}" data-data="${data}"
-          aria-label="Adicionar alimento ${art} ${esc(minuscula(m.name))}${m.default_time ? `, horário sugerido ${m.default_time}` : ''}. Segure para mudar o horário.">
-          <span class="ltv-nome">${nome}</span>
-          <span class="ltv-add">${ic(P.mais, 15, 2.6)}Adicionar</span></button></li>`;
-    }
-    const t = R.somarItens(itens);
-    const entrou = estado.confirmou === m.id ? ' entrou' : '';
-    return `<li class="ltv-item is-real">${tempo}
-      <div class="ltv-cartao${entrou}">
-        <button type="button" class="ltv-corpo press" data-acao="abrir-refeicao" data-meal="${m.id}" data-data="${data}"
-          aria-label="${nome}, registrada às ${horaReal(itens)}: ${fmt.int(t.kcal)} kcal, proteína ${fmt.int(t.p)} g, carboidrato ${fmt.int(t.c)} g, gordura ${fmt.int(t.g)} g. Segure para mudar o horário ou apagar.">
-          <span class="ltv-l1"><span class="ltv-nome">${nome}</span><span class="ltv-kcal num">${fmt.int(t.kcal)}<small> kcal</small></span></span>
-          <span class="ltv-macros num">${macrosIcHTML(t, { int: true })}</span>
-        </button>
-        ${m.id !== OUTROS ? `<button type="button" class="ltv-mais press" data-acao="abrir-add" data-meal="${m.id}" data-data="${data}" aria-label="Adicionar alimento ${art} ${esc(minuscula(m.name))}"><span>${ic(P.mais, 18, 2.4)}</span></button>` : ''}
-      </div></li>`;
+/** Cartão de uma refeição (na linha do tempo e dentro da pasta). */
+function cartaoRefeicaoHTML(r, data, { linhas = 1 } = {}) {
+  const art = artigo(r.nome);
+  const nome = esc(r.nome);
+  const estadoTxt = { real: 'registrada', prevista: 'prevista no plano', vazia: 'sem alimentos' }[r.tipo];
+  const acao = r.tipo === 'vazia' ? 'abrir-add' : 'abrir-refeicao';
+  const entrou = estado.confirmou === r.id || estado.desconfirmou === r.id ? ' entrou' : '';
+  return `<div class="lt-cartao is-${r.tipo}${entrou}" data-meal="${r.id}" data-data="${data}">
+    <button type="button" class="lt-corpo" data-acao="${acao}" data-meal="${r.id}" data-data="${data}"
+      aria-label="${nome}, ${r.hora}, ${estadoTxt}${r.tipo === 'vazia' ? '' : `: ${fmt.int(r.kcal)} kcal. ${esc(r.alimentos)}`}. Segure e arraste para mudar o horário.">
+      <span class="lt-l1"><span class="lt-nome">${nome}</span>
+        ${r.tipo === 'vazia' ? `<span class="lt-kcal is-add">${ic(P.mais, 13, 2.6)}Adicionar</span>` : `<span class="lt-kcal num">${fmt.int(r.kcal)}<small> kcal</small></span>`}</span>
+      <span class="lt-l2"><span class="lt-hora num">${r.hora}</span><span class="lt-alimentos${linhas > 1 ? ' em-duas' : ''}">${r.tipo === 'vazia' ? 'Nada previsto' : esc(r.alimentos)}</span></span>
+    </button>
+    ${r.tipo === 'prevista' ? `<button type="button" class="lt-ok press hit" data-acao="plano-confirmar" data-meal="${r.id}" data-data="${data}"
+      aria-label="Confirmar que comeu ${art} ${esc(minuscula(r.nome))} como no plano"><span>${ic(P.check, 16, 2.8)}</span></button>` : ''}
+  </div>`;
+}
+
+/** "Almoço e Lanche" · "Café, Lanche e Almoço" */
+const juntarNomes = (ns) => (ns.length < 2 ? ns.join('') : `${ns.slice(0, -1).join(', ')} e ${ns[ns.length - 1]}`);
+
+function pastaHTML(g, data) {
+  const kcal = g.itens.reduce((t, r) => t + r.kcal, 0);
+  const nomes = juntarNomes(g.itens.map((r) => r.nome));
+  const ult = g.itens[g.itens.length - 1];
+  const horas = ult.hora === g.itens[0].hora ? ult.hora : `${g.itens[0].hora} – ${ult.hora}`;
+  const minis = g.itens.slice(0, 4).map((r) => `<span class="is-${r.tipo}">${esc(r.nome.charAt(0).toUpperCase())}</span>`).join('');
+  return `<button type="button" class="lt-pasta press" data-acao="pasta-abrir" data-ids="${g.itens.map((r) => r.id).join(',')}" data-data="${data}"
+      aria-haspopup="dialog" aria-label="${g.itens.length} refeições próximas, ${horas}: ${esc(nomes)}. Toque para abrir.">
+    <span class="lt-minis" aria-hidden="true">${minis}</span>
+    <span class="lt-pasta-texto"><span class="lt-l1"><span class="lt-nome">${esc(nomes)}</span><span class="lt-kcal num">${fmt.int(kcal)}<small> kcal</small></span></span>
+      <span class="lt-l2"><span class="lt-hora num">${horas}</span></span></span></button>`;
+}
+
+function linhaDoTempoHTML(data) {
+  const lista = refeicoesNaLinha(data);
+  const ehHoje = data === R.hojeSP();
+  const agora = ehHoje ? R.minutos(R.horaSP()) : null;
+  const grupos = R.agruparPorHorario(lista, LT_PERTO);
+  const { ini, fim } = R.faixaDoDia(lista.map((r) => r.min), agora);
+  const itens = grupos.map((g, i) => {
+    const vao = (grupos[i + 1] ? grupos[i + 1].min - g.min : Infinity) * LT_PPM;
+    const conteudo = g.itens.length > 1 ? pastaHTML(g, data) : cartaoRefeicaoHTML(g.itens[0], data, { linhas: vao >= LT_CARTAO_2 + LT_VAO ? 2 : 1 });
+    return `<li class="lt-item${g.itens.length > 1 ? ' is-grupo' : ''}" data-k="${g.itens.map((r) => r.id).join(',')}" style="--m:${g.min}">${conteudo}</li>`;
   }).join('');
   estado.confirmou = null; estado.desconfirmou = null;
-  return `<ol class="ltv" aria-label="Refeições do dia, na ordem dos horários sugeridos">${html}</ol>`;
+  let horas = '';
+  for (let h = 0; h <= 24; h++) horas += `<span class="lt-marca num" data-m="${h * 60}" style="--m:${h * 60}"${h * 60 < ini || h * 60 > fim ? ' hidden' : ''}>${String(h % 24).padStart(2, '0')}:00</span>`;
+  const desde = ehHoje ? minutosDesdeUltima(data) : null;
+  return `<section class="refeicoes-dia" aria-labelledby="refs-h">
+    <div class="lt-cabeca"><div class="col2"><h2 class="h2-20" id="refs-h">Refeições</h2>
+      ${desde !== null && desde < 24 * 60 ? `<p class="lt-desde num">${duracaoCurta(desde)} desde a última</p>` : ''}</div>
+      <button type="button" class="link hit" data-acao="ir" data-tela="alimentos">Meus alimentos</button>
+      <button type="button" class="lt-add press hit" data-acao="abrir-add" data-data="${data}" aria-label="Adicionar refeição">${ic(P.mais, 18, 2.4)}</button></div>
+    <div class="lt" data-ini="${ini}" style="--ini:${ini};--fim:${fim}">
+      <div aria-hidden="true">${horas}</div>
+      ${ehHoje ? `<div class="lt-agora" aria-hidden="true" style="--m:${agora}"><span class="num">${R.horaSP()}</span></div>` : ''}
+      <div class="lt-guia" aria-hidden="true" hidden><span class="num"></span></div>
+      <ol class="lt-itens">${itens}</ol>
+      ${lista.length ? '' : '<p class="lt-vazio">Nenhuma refeição neste dia. Toque em + para adicionar.</p>'}
+    </div></section>`;
+}
+
+/** Esconde a hora cheia que ficaria embaixo do horário de agora. */
+function ajustarMarcas(raiz = $('#hoje .lt')) {
+  const ag = raiz && $('.lt-agora', raiz);
+  if (!raiz) return;
+  const m = ag ? Number(ag.style.getPropertyValue('--m')) : -99;
+  $$('.lt-marca', raiz).forEach((x) => x.classList.toggle('is-coberta', Math.abs(Number(x.dataset.m) - m) < 13));
+}
+
+/** A cada meio minuto a linha do agora anda (sem redesenhar a tela). */
+function moverAgora() {
+  const ag = $('#hoje .lt-agora');
+  if (!ag || document.hidden || lt.arrastando || estado.tela !== 'hoje') return;
+  const hora = R.horaSP();
+  if (ag.firstChild.textContent === hora) return;
+  ag.style.setProperty('--m', R.minutos(hora));
+  ag.firstChild.textContent = hora;
+  ajustarMarcas();
+}
+
+/** Muda o horário de uma refeição. Registrada: só naquele dia. Prevista ou vazia: o horário dela
+    (todos os dias), que é também o do lembrete. Devolve o desfazer. */
+function definirHorario(data, mealId, hora) {
+  const itens = itensDaRefeicao(data, mealId);
+  if (itens.length) {
+    const antes = itens.map((e) => ({ ...e }));
+    moverHoraRefeicao(data, mealId, hora);
+    return () => { antes.forEach((e) => gravarLinha('meal_entries', e)); processarFila(); renderTelaAtual(); };
+  }
+  const meal = derivados().refeicoes.get(mealId);
+  if (!meal) return null;
+  const antes = { ...meal };
+  gravarLinha('meal_types', { ...meal, default_time: hora });
+  processarFila();
+  return () => { gravarLinha('meal_types', antes); processarFila(); renderTelaAtual(); };
+}
+
+function avisarHorario(data, mealId, hora, desfazer) {
+  const real = itensDaRefeicao(data, mealId).length > 0;
+  const lembra = !real && cache.settings.remind_meals !== false && pushLigado() && refeicoesNaDieta(dietaAtiva()).some((m) => m.id === mealId);
+  aviso(`${nomeRefeicao(mealId)} às ${hora}${real ? '' : lembra ? ' · lembrete atualizado' : ' todos os dias'}`, desfazer ? { acao: 'Desfazer', fn: desfazer } : {});
+}
+
+/** Onde cada refeição está na tela (as de uma pasta, na pasta). */
+function posicoesDaLinha() {
+  const pos = new Map();
+  $$('#hoje .lt-item').forEach((el) => {
+    const topo = el.getBoundingClientRect().top;
+    el.dataset.k.split(',').forEach((id) => pos.set(id, topo));
+  });
+  return pos;
+}
+
+/** Os cartões vão de onde estavam para o lugar novo (os que trocaram de lugar, com mola). */
+function reorganizarLinha(antes, solto = null) {
+  $$('#hoje .lt-item').forEach((el) => {
+    const ids = el.dataset.k.split(',');
+    const ehSolto = solto && ids.includes(solto.id);
+    const de = ehSolto ? solto.topo : antes.get(ids.find((id) => antes.has(id)));
+    if (de === undefined) return;
+    const dif = de - el.getBoundingClientRect().top;
+    if (semMovimento()) { if (Math.abs(dif) > 1) el.animate([{ opacity: 0.4 }, { opacity: 1 }], { duration: 180, easing: 'ease' }); return; }
+    if (ehSolto) {
+      el.classList.add('is-pousando');
+      mola(el, { de: dif, v: solto.v, amort: 0.8, resp: 0.34 }, (x) => ({ transform: `translateY(${x.toFixed(2)}px)` }))
+        .finished.then(() => el.classList.remove('is-pousando')).catch(() => {});
+    } else if (Math.abs(dif) > 1) mola(el, { de: dif, resp: 0.4 }, (x) => ({ transform: `translateY(${x.toFixed(2)}px)` }));
+    // Entrou numa pasta agora: ela nasce de um pouco menor, com o cartão já em cima dela.
+    if (ids.length > 1 && antes.size && !antes.has('pasta:' + el.dataset.k)) {
+      el.firstElementChild.animate([{ transform: 'scale(0.95)', opacity: 0.6 }, { transform: 'none', opacity: 1 }], { duration: 220, easing: 'cubic-bezier(0.23, 1, 0.32, 1)' });
+    }
+  });
+}
+
+/* Segurar e arrastar. Enquanto o cartão está no ar a escala mostra as 24 horas (a rolagem compensa,
+   então nada pula) e perto das bordas a tela rola sozinha. */
+const LT_SEGURAR = 360;
+function ligarLinhaTempo() {
+  const raiz = $('#hoje');
+  const view = raiz.closest('.view');
+  let g = null;
+  let bloquear = false;
+
+  const mostrarFaixa = (faixa, ini, fim) => {
+    faixa.style.setProperty('--ini', ini);
+    faixa.style.setProperty('--fim', fim);
+    $$('.lt-marca', faixa).forEach((x) => { x.hidden = Number(x.dataset.m) < ini || Number(x.dataset.m) > fim; });
+  };
+  const mover = () => {
+    const max = (24 * 60 - LT_PASSO) * LT_PPM;
+    let px = g.m0 * LT_PPM + (g.y - g.y0) + (view.scrollTop - g.rol0);
+    if (px < 0) px = -elastico(-px, 160); else if (px > max) px = max + elastico(px - max, 160);
+    g.px = px;
+    g.item.style.transform = `translateY(${(px - g.m0 * LT_PPM).toFixed(2)}px)`;
+    const min = Math.max(0, Math.min(24 * 60 - LT_PASSO, R.arredondarMinutos(px / LT_PPM, LT_PASSO)));
+    if (min === g.min) return;
+    if (min % 15 === 0) vibrar(4);
+    g.min = min;
+    const h = R.horaDeMinutos(min);
+    $('.lt-hora', g.item).textContent = h;
+    g.guia.style.setProperty('--m', min);
+    g.guia.firstChild.textContent = h;
+  };
+  const rolarNaBorda = () => {
+    if (!g || g.fase !== 'arrasta') return;
+    const topo = 120; const base = innerHeight - 130;
+    const d = g.y < topo ? (g.y - topo) / 7 : g.y > base ? (g.y - base) / 7 : 0;
+    if (d) { view.scrollTop += Math.max(-13, Math.min(13, d)); mover(); }
+    g.raf = requestAnimationFrame(rolarNaBorda);
+  };
+  const erguer = () => {
+    if (!g) return;
+    const { item } = g;
+    const faixa = item.closest('.lt');
+    bloquear = true;
+    lt.arrastando = true;
+    g.fase = 'arrasta';
+    g.faixa = faixa;
+    g.guia = $('.lt-guia', faixa);
+    g.m0 = g.min = Number(item.style.getPropertyValue('--m'));
+    const ini = Number(faixa.dataset.ini);
+    const antes = view.scrollTop;
+    mostrarFaixa(faixa, 0, 24 * 60);
+    view.scrollTop = antes + ini * LT_PPM;
+    g.rol0 = view.scrollTop;
+    g.y0 = g.y;
+    g.cartao.classList.remove('is-segurando');
+    item.classList.add('is-arrastando');
+    faixa.classList.add('tem-arraste');
+    g.guia.hidden = false;
+    g.guia.style.setProperty('--m', g.min);
+    g.guia.firstChild.textContent = R.horaDeMinutos(g.min);
+    g.hist = [[performance.now(), g.y]];
+    try { raiz.setPointerCapture(g.id); } catch (e) { /* ponteiro já solto */ }
+    vibrar(12);
+    g.raf = requestAnimationFrame(rolarNaBorda);
+  };
+  const largar = (cancelado) => {
+    if (!g) return;
+    const s = g;
+    g = null;
+    clearTimeout(s.t);
+    s.cartao.classList.remove('is-segurando');
+    if (s.fase !== 'arrasta') return;
+    cancelAnimationFrame(s.raf);
+    lt.arrastando = false;
+    setTimeout(() => { bloquear = false; }, 350);
+    const mudou = !cancelado && s.min !== s.m0;
+    const [t0, y0] = s.hist[0];
+    const dt = performance.now() - t0;
+    const v = dt > 0 && dt < 160 ? ((s.y - y0) / dt) * 1000 : 0;   // px/s dos últimos movimentos
+    const antes = posicoesDaLinha();
+    $$('#hoje .lt-item.is-grupo').forEach((el) => antes.set('pasta:' + el.dataset.k, 0));
+    const topo = s.item.getBoundingClientRect().top;
+    const { meal, data } = s.cartao.dataset;
+    const hora = R.horaDeMinutos(s.min);
+    const desfazer = mudou ? definirHorario(data, meal, hora) : null;
+    const rol = view.scrollTop;
+    renderHoje();
+    view.scrollTop = rol - Number($('#hoje .lt').dataset.ini) * LT_PPM;
+    reorganizarLinha(antes, { id: meal, topo, v });
+    if (mudou) { vibrar(10); avisarHorario(data, meal, hora, desfazer); }
+    else if (!cancelado && Math.abs(s.y - s.y0) < 6) abrirMenuRefeicao(meal, data);
+  };
+
+  raiz.addEventListener('pointerdown', (e) => {
+    if (!g) bloquear = false;
+    const cartao = e.target.closest('.lt-item:not(.is-grupo) .lt-cartao');
+    if (!cartao || g || e.button > 0 || e.target.closest('.lt-ok')) return;
+    if (cartao.dataset.meal === OUTROS && !itensDaRefeicao(cartao.dataset.data, OUTROS).length) return;
+    g = { fase: 'espera', id: e.pointerId, cartao, item: cartao.closest('.lt-item'), x: e.clientX, y: e.clientY, y0: e.clientY };
+    cartao.classList.add('is-segurando');
+    g.t = setTimeout(erguer, LT_SEGURAR);
+  });
+  raiz.addEventListener('pointermove', (e) => {
+    if (!g || e.pointerId !== g.id) return;
+    if (g.fase === 'espera') {
+      if (Math.hypot(e.clientX - g.x, e.clientY - g.y0) > 8) largar(true);   // está rolando a tela
+      else g.y = e.clientY;
+      return;
+    }
+    g.y = e.clientY;
+    g.hist.push([performance.now(), g.y]);
+    while (g.hist.length > 2 && g.hist[g.hist.length - 1][0] - g.hist[0][0] > 90) g.hist.shift();
+    mover();
+  });
+  // Com o cartão no ar, o dedo não rola a tela (senão o navegador cancelaria o gesto).
+  raiz.addEventListener('touchmove', (e) => { if (g && g.fase === 'arrasta') e.preventDefault(); }, { passive: false });
+  document.addEventListener('pointerup', (e) => { if (g && e.pointerId === g.id) largar(false); });
+  document.addEventListener('pointercancel', (e) => { if (g && e.pointerId === g.id) largar(true); });
+  raiz.addEventListener('contextmenu', (e) => {
+    const c = e.target.closest('.lt-cartao');
+    if (!c) return;
+    e.preventDefault();
+    if (!bloquear && !g) abrirMenuRefeicao(c.dataset.meal, c.dataset.data);
+  });
+  // O toque que levantou o cartão não vale como clique.
+  raiz.addEventListener('touchend', (e) => { if (bloquear && e.cancelable) e.preventDefault(); }, { passive: false });
+  document.addEventListener('click', (e) => { if (bloquear) { bloquear = false; e.stopPropagation(); e.preventDefault(); } }, true);
+  setInterval(moverAgora, 30000);
+}
+
+/* ---------- Pasta de refeições próximas ----------
+   Como as pastas do iOS: abre a partir do agrupamento, com o fundo desfocado, e volta para ele. */
+
+let pasta = null;   // { ids, data }
+
+function renderPasta() {
+  const lista = refeicoesNaLinha(pasta.data).filter((r) => pasta.ids.includes(r.id));
+  $('#pasta-painel').innerHTML = `
+    <header class="pasta-topo"><h2 id="pasta-h">${esc(juntarNomes(lista.map((r) => r.nome)))}</h2></header>
+    <ol class="pasta-itens">${lista.map((r) => `<li>${cartaoRefeicaoHTML(r, pasta.data, { linhas: 2 })}
+      <button type="button" class="pasta-hora press" data-acao="pasta-hora" data-meal="${r.id}" aria-label="Mudar o horário: ${esc(r.nome)}, ${r.hora}">${ic(P.relogio, 14, 2.2)}Mudar horário</button></li>`).join('')}</ol>`;
+}
+
+const botaoDaPasta = () => pasta && $(`#hoje .lt-pasta[data-ids="${pasta.ids.join(',')}"]`);
+
+/** Do agrupamento ao painel (e de volta): 1 = no lugar do agrupamento, 0 = aberta. */
+function transformDaPasta(painel, botao) {
+  const p = painel.getBoundingClientRect();
+  const b = botao.getBoundingClientRect();
+  const sx = b.width / p.width; const sy = b.height / p.height;
+  return (k) => ({
+    transform: `translate(${((b.left - p.left) * k).toFixed(2)}px, ${((b.top - p.top) * k).toFixed(2)}px) scale(${(1 + (sx - 1) * k).toFixed(4)}, ${(1 + (sy - 1) * k).toFixed(4)})`,
+    opacity: String(Math.min(1, Math.max(0, (1.02 - k) * 5))),
+  });
+}
+
+function abrirPasta(botao) {
+  pasta = { ids: botao.dataset.ids.split(','), data: botao.dataset.data };
+  const raiz = $('#pasta');
+  const painel = $('#pasta-painel');
+  painel.getAnimations().forEach((a) => a.cancel());
+  renderPasta();
+  raiz.hidden = false;
+  // Perto do agrupamento, sem sair da tela.
+  const b = botao.getBoundingClientRect();
+  const alt = painel.offsetHeight;
+  painel.style.top = `${Math.round(Math.max(70, Math.min(innerHeight - alt - 40, b.top + b.height / 2 - alt / 2)))}px`;
+  raiz.getBoundingClientRect();
+  raiz.classList.add('is-aberto');
+  botao.classList.add('is-aberta');
+  $('#palco').inert = true;
+  vibrar(8);
+  if (semMovimento()) painel.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 180, easing: 'ease' });
+  else {
+    mola(painel, { de: 1, amort: 0.86, resp: 0.36, eps: 0.002 }, transformDaPasta(painel, botao));
+    $$('.pasta-topo, .pasta-itens > li', painel).forEach((el, i) => el.animate(
+      [{ opacity: 0, transform: 'translateY(6px)' }, { opacity: 1, transform: 'none' }],
+      { duration: 220, delay: 70 + i * 35, easing: 'cubic-bezier(0.23, 1, 0.32, 1)', fill: 'backwards' }));
+  }
+  const foco = $('.lt-corpo', painel);
+  if (foco) foco.focus({ preventScroll: true });
+}
+
+function fecharPasta({ animar = true } = {}) {
+  if (!pasta) return;
+  const raiz = $('#pasta');
+  const painel = $('#pasta-painel');
+  const botao = botaoDaPasta();
+  pasta = null;
+  raiz.classList.remove('is-aberto');
+  $('#palco').inert = !!sheetAtual;
+  const fim = () => { if (!pasta) raiz.hidden = true; $$('.lt-pasta.is-aberta').forEach((x) => x.classList.remove('is-aberta')); };
+  if (!animar) { fim(); return; }
+  if (!botao || semMovimento()) { painel.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 160, easing: 'ease', fill: 'forwards' }).finished.then(fim, fim); return; }
+  const quadro = transformDaPasta(painel, botao);
+  const a = mola(painel, { de: 1, resp: 0.26, eps: 0.004 }, (x) => quadro(1 - x));
+  a.finished.then(fim, fim);
+  botao.focus({ preventScroll: true });
+}
+
+/** A tela mudou com a pasta aberta (confirmou, sincronizou): atualiza ou fecha se ela se desfez. */
+function atualizarPasta() {
+  if (!pasta) return;
+  const botao = botaoDaPasta();
+  if (!botao) { fecharPasta(); return; }
+  botao.classList.add('is-aberta');
+  renderPasta();
 }
 
 /* ---------- Cartão de energia: deslizar troca o dia ----------
@@ -2035,7 +2223,6 @@ function mudarDia(passo) {
   if (novo > hoje) return false;
   estado.data = novo;
   estado.entradaEnergia = passo;
-  estado.ltSeguir = true;
   vibrar(5);
   renderHoje();
   return true;
@@ -2131,7 +2318,7 @@ function animarValores(el, antes) {
 
 /** "Para fechar o dia": o que falta de carboidrato e gordura até a meta. */
 function textoParaFechar(tot, metas) {
-  if (!tot.kcal) return 'Comece pelo café da manhã: toque em + e pese o primeiro alimento.';
+  if (!tot.kcal) return 'Comece pelo café da manhã: toque em + nas refeições, logo abaixo.';
   const fc = metas.carb ? R.statusMacro(metas.carb, tot.c).falta : 0;
   const fg = metas.fat ? R.statusMacro(metas.fat, tot.g).falta : 0;
   const fp = metas.protein ? R.statusMacro(metas.protein, tot.p).falta : 0;
@@ -2349,6 +2536,19 @@ async function atualizarGarmin() {
    Busca ao vivo nos seus alimentos e na TACO; tocar num alimento sobe o painel com a régua
    de gramas. Adicionar não fecha o sheet: o item entra em "Nesta refeição" e dá para seguir. */
 
+/** Refeição que o "+" já traz escolhida: a do horário; se ela foi registrada há mais de uma hora,
+    a mais próxima ainda sem registro. */
+function refeicaoSugerida(lista, dia) {
+  const atual = refeicaoAgora(lista);
+  const itens = atual ? itensDaRefeicao(dia, atual.id) : [];
+  if (!itens.length) return atual;
+  const agora = R.minutos(R.horaSP());
+  if (dia === R.hojeSP() && agora - R.minutos(horaReal(itens)) < 60) return atual;
+  const livres = lista.filter((m) => m.default_time && !itensDaRefeicao(dia, m.id).length)
+    .sort((a, b) => Math.abs(R.minutos(a.default_time) - agora) - Math.abs(R.minutos(b.default_time) - agora));
+  return livres[0] || atual;
+}
+
 function abrirAdd({ mealId = null, data = null, foodId = null, dietaId = null } = {}) {
   if (!cache.settings) return;
   if (dietaId) { abrirAddDieta({ dietaId, mealId, foodId }); return; }
@@ -2357,7 +2557,7 @@ function abrirAdd({ mealId = null, data = null, foodId = null, dietaId = null } 
   const lista = opcoesDoDia(dia);
   let meal = mealId && mealId !== OUTROS ? mealId : null;
   if (!meal && estado.tela === 'refeicao' && estado.refeicao && estado.refeicao.mealId !== OUTROS) meal = estado.refeicao.mealId;
-  if (!meal) { const plano = refeicoesNaDieta(dietaDoDia(dia)); const a = refeicaoAgora(plano.length ? plano : lista); meal = a ? a.id : (lista[0] && lista[0].id); }
+  if (!meal) { const plano = refeicoesNaDieta(dietaDoDia(dia)); const a = refeicaoSugerida(plano.length ? plano : lista, dia); meal = a ? a.id : (lista[0] && lista[0].id); }
   const f = foodId ? derivados().alimentos.get(foodId) : null;
   estado.add = { data: dia, mealId: meal, foodId: f ? f.id : null, gramas: f ? gramasSugeridas(f) : '', busca: '', novoItem: null,
     modo: f ? modoInicial(f, num(gramasSugeridas(f))) : 'g', definindoUn: false, editId: null, dietaId: null };
@@ -2483,25 +2683,6 @@ function opcoesDoDia(dia) {
 
 function renderPrato(a) {
   const box = $('#add-prato');
-  if (a.tipo === 2) {
-    const instrucao = 'Analise a foto do prato e estime os totais. Se o peso não estiver claro, pergunte. ';
-    const exemplo = '{"nome":"Prato","gramas":350,"kcal":500,"proteina":30,"carboidrato":50,"gordura":20}';
-    const texto = a.pedido
-      ? instrucao + 'Após minha confirmação, use registrar_prato do BodyEvo com o código ' + a.pedido.codigo + '.'
-      : instrucao + 'Responda só com JSON neste formato, substituindo os valores pelos estimados: ' + exemplo;
-    box.innerHTML = `<div class="registro">
-      <h2>Esperando foto pelo app ChatGPT</h2>
-      <p id="foto-status" role="status">${a.pedido ? 'Pedido ativo por 15 minutos. Volte aqui após confirmar o envio no ChatGPT.' : 'Copie o pedido, anexe a foto no ChatGPT e cole a resposta aqui para revisar.'}</p>
-      <textarea readonly id="foto-prompt" aria-label="Pedido para o ChatGPT">${esc(texto)}</textarea>
-      <button class="btn-principal press" data-acao="foto-copiar">Copiar pedido</button>
-      <a href="https://chatgpt.com/" target="_blank" rel="noopener noreferrer" class="btn-claro press">Abrir ChatGPT</a>
-      ${a.pedido ? '<p>O prato será registrado automaticamente na refeição selecionada.</p>' : `
-        <textarea id="foto-json" placeholder="Cole a resposta aqui" aria-label="Resposta do ChatGPT"></textarea>
-        <button class="btn-claro press" data-acao="foto-revisar">Revisar prato</button>
-        ${!MODO_LOCAL ? '<button class="btn-claro press" data-acao="foto-conectar">Usar integração direta</button><p>Requer o conector BodyEvo no ChatGPT. Um novo pedido substitui o anterior.</p>' : ''}`}
-      </div>`;
-    return;
-  }
   const campo = (nome, label, dica) => `<label>${label}<input name="${nome}" inputmode="${nome === 'nome' ? 'text' : 'decimal'}"
     maxlength="${nome === 'nome' ? 100 : 9}" data-campo="prato" placeholder="${dica}" value="${esc(a.prato?.[nome] ?? '')}"></label>`;
   box.innerHTML = `<form data-form="prato" class="registro">
@@ -2523,8 +2704,8 @@ function salvarPrato(form) {
   a.salvando = true;
   const e = gravarLinha('meal_entries', {
     id: novoId(), date: a.data, meal_type_id: a.mealId || null, food_id: null,
-    food_name: (v.nome.trim() || 'Prato completo') + (a.estimativa ? ' · estimativa' : ''),
-    ...valores, created_at: new Date().toISOString(),
+    food_name: v.nome.trim() || 'Prato completo',
+    ...valores, created_at: momentoDoRegistro(a.data, a.mealId),
   });
   processarFila();
   pratoAdicionado(e);
@@ -2539,63 +2720,189 @@ function pratoAdicionado(e) {
   });
 }
 
-function revisarFoto() {
-  try {
-    const v = JSON.parse($('#foto-json').value.trim().replace(/^```(?:json)?|\x60{3}$/gi, '').trim());
-    if (!R.pratoPorCem(v) || typeof v.nome !== 'string') throw new Error();
-    Object.assign(estado.add, { tipo: 1, prato: v, estimativa: true });
-    renderAdd();
-  } catch { aviso('Cole o JSON completo com peso, calorias e macros.'); }
-}
+/* Registro por foto, em dois passos: copiar o prompt (já com a refeição escolhida) e colar a
+   resposta da IA. O formato e a validação ficam em R.lerRespostaFoto. */
+function promptFoto(nome) {
+  return `Analise a foto desta refeição (${nome}) e estime os alimentos e os valores nutricionais da porção que aparece.
 
-async function conectarFoto(el) {
-  const a = estado.add;
-  const meal = a.mealId;
-  el.disabled = true;
-  el.textContent = 'Conectando…';
-  try {
-    const pedido = await chamarApi('/pratos/pedido', { dia: a.data, refeicao: meal || null });
-    if (estado.add !== a || a.tipo !== 2 || a.mealId !== meal || sheetAtual !== $('#sheet-add')) return;
-    a.pedido = { ...pedido, fim: Date.now() + 900000 };
-    renderAdd();
-    esperarFoto(a, a.pedido);
-  } catch {
-    el.disabled = false;
-    el.textContent = 'Tentar conexão novamente';
-    aviso('Conexão indisponível. Você pode colar a resposta.');
-  }
-}
-
-async function esperarFoto(a, pedido) {
-  const ativo = () => a === estado.add && a.pedido === pedido && a.tipo === 2 && sheetAtual === $('#sheet-add');
-  while (ativo()) {
-    if (!document.hidden && navigator.onLine) {
-      const item = await buscarPrato(pedido.id).catch(() => null);
-      if (!ativo()) return;
-      if (item) {
-        if (!cache.meal_entries.some((e) => e.id === item.id)) {
-          cache.meal_entries.push(item);
-          gravarCache();
-        }
-        a.pedido = null;
-        pratoAdicionado(item);
-        return;
-      }
+Responda somente com um JSON neste formato, sem nenhum texto antes ou depois:
+{
+  "refeicao": "${nome}",
+  "alimentos": [
+    {
+      "nome": "Arroz branco cozido",
+      "quantidade_g": 150,
+      "calorias": 195,
+      "proteinas_g": 3.8,
+      "carboidratos_g": 42.3,
+      "gorduras_g": 0.4
     }
-    if (Date.now() > pedido.fim) {
-      a.pedido = null;
-      renderAdd();
-      aviso('Pedido expirado. Confira a refeição antes de reenviar.');
+  ]
+}
+
+Regras:
+- Um item por alimento, incluindo molhos, óleo e bebidas que contam calorias.
+- Os valores são da quantidade estimada, não de 100 g.
+- Números com ponto decimal, sem unidade.
+- Nomes em português, curtos.
+- Se a foto não mostrar comida, responda {"erro": "o motivo"}.`;
+}
+
+const nomeNoAdd = (a) => (a.mealId ? nomeRefeicao(a.mealId) : 'Refeição');
+
+function renderFoto(a) {
+  const box = $('#add-prato');
+  const reais = itensDaRefeicao(a.data, a.mealId || OUTROS);
+  const nome = nomeNoAdd(a);
+  box.innerHTML = `<ol class="foto-passos">
+      <li class="foto-passo${a.copiado ? ' is-feito' : ''}">
+        <span class="fp-num" aria-hidden="true"><b>1</b>${ic(P.check, 15, 3)}</span>
+        <div class="fp-corpo"><h2>Copie o prompt</h2>
+          <p>Já vem com a refeição escolhida e o formato que o app lê.</p>
+          <details class="fp-prompt"><summary>Ver o prompt</summary><pre id="foto-prompt" tabindex="0">${esc(promptFoto(nome))}</pre></details>
+          <button type="button" class="${a.copiado ? 'btn-claro' : 'btn-principal'} press fp-botao" data-acao="foto-copiar">${ic(a.copiado ? P.check : P.copiar, 18, 2.2)}${a.copiado ? 'Copiado' : 'Copiar prompt'}</button></div></li>
+      <li class="foto-passo">
+        <span class="fp-num" aria-hidden="true"><b>2</b></span>
+        <div class="fp-corpo"><h2>Cole a resposta</h2>
+          <p>Envie o prompt com a foto para a IA que você usa e copie o que ela responder.</p>
+          ${reais.length ? `<p class="fp-tem" id="fp-tem">${esc(nome)} já tem ${reais.length} ${reais.length === 1 ? 'alimento' : 'alimentos'}. O que fazer com a resposta?</p>
+          <div class="fp-modo" role="radiogroup" aria-labelledby="fp-tem">
+            <label><input type="radio" name="foto-modo" value="somar" data-muda="foto-modo"${a.trocar ? '' : ' checked'}><span>Juntar</span></label>
+            <label><input type="radio" name="foto-modo" value="trocar" data-muda="foto-modo"${a.trocar ? ' checked' : ''}><span>Substituir</span></label></div>` : ''}
+          <div class="fp-manual"${a.manual ? '' : ' hidden'}><textarea id="foto-json" data-campo="foto-json" rows="5" placeholder="Toque e segure aqui para colar" aria-label="Resposta da IA" autocapitalize="off" autocorrect="off" spellcheck="false"></textarea></div>
+          <p class="fp-erro" id="foto-erro" role="alert"${a.erroFoto ? '' : ' hidden'}>${esc(a.erroFoto || '')}</p>
+          <button type="button" class="${a.copiado ? 'btn-principal' : 'btn-claro'} press fp-botao" data-acao="foto-colar">${ic(P.colar, 18, 2.2)}Colar resposta</button></div></li>
+    </ol>`;
+}
+
+async function copiarPrompt() {
+  const a = estado.add;
+  const texto = promptFoto(nomeNoAdd(a));
+  let ok = true;
+  try { await navigator.clipboard.writeText(texto); } catch (e) {
+    // Sem permissão de área de transferência: seleciona o texto para a pessoa copiar.
+    ok = false;
+    const pre = $('#foto-prompt');
+    pre.closest('details').open = true;
+    getSelection().selectAllChildren(pre);
+    aviso('Não deu para copiar sozinho. O prompt está selecionado: escolha Copiar.');
+  }
+  if (!ok || estado.add !== a) return;
+  vibrar(10);
+  a.copiado = true;
+  a.erroFoto = null;
+  renderFoto(a);
+}
+
+function erroDaFoto(texto) {
+  const a = estado.add;
+  a.erroFoto = texto;
+  const el = $('#foto-erro');
+  if (!el) return;
+  el.textContent = texto;
+  el.hidden = false;
+  if (!semMovimento()) el.animate([{ opacity: 0, transform: 'translateY(-4px)' }, { opacity: 1, transform: 'none' }], { duration: 180, easing: 'cubic-bezier(0.23, 1, 0.32, 1)' });
+}
+
+async function colarResposta() {
+  const a = estado.add;
+  let texto = '';
+  const campo = $('#foto-json');
+  if (a.manual && campo && campo.value.trim()) texto = campo.value;
+  else {
+    try { texto = await navigator.clipboard.readText(); } catch (e) { texto = null; }
+    if (estado.add !== a) return;
+    if (texto === null) {          // o navegador não deixou ler: a pessoa cola no campo
+      a.manual = true;
+      const caixa = $('.fp-manual');
+      caixa.hidden = false;
+      $('textarea', caixa).focus();
+      erroDaFoto('O navegador não liberou a colagem automática. Cole a resposta no campo acima.');
       return;
     }
-    await new Promise((resolve) => setTimeout(resolve, 4000));
   }
+  aplicarFoto(texto);
+}
+
+/** Interpreta, valida e grava os alimentos na refeição escolhida. Com erro, nada é gravado. */
+function aplicarFoto(texto) {
+  const a = estado.add;
+  if (a.salvando) return;
+  const r = R.lerRespostaFoto(texto);
+  if (r.erro) { erroDaFoto(r.erro); return; }
+  a.salvando = true;
+  const chave = a.mealId || OUTROS;
+  const antigos = a.trocar ? itensDaRefeicao(a.data, chave).map((e) => ({ ...e })) : [];
+  const base = new Date(antigos.length && antigos[0].created_at ? antigos[0].created_at : momentoDoRegistro(a.data, a.mealId)).getTime();
+  antigos.forEach((e) => apagarLinha('meal_entries', e.id));
+  const novos = r.itens.map((it, i) => gravarLinha('meal_entries', {
+    id: novoId(), date: a.data, meal_type_id: a.mealId || null, food_id: null, food_name: it.nome,
+    grams: it.grams, kcal_100g: it.kcal_100g, protein_100g: it.protein_100g, carb_100g: it.carb_100g, fat_100g: it.fat_100g,
+    created_at: new Date(base + i * 1000).toISOString(),   // 1 s entre itens mantém a ordem da resposta
+  }));
+  processarFila();
+  vibrar(12);
+  estado.confirmou = chave;
+  fecharSheet();
+  renderTelaAtual();
+  const kcal = R.somarItens(novos).kcal;
+  aviso(`${nomeRefeicao(chave)}: ${novos.length} ${novos.length === 1 ? 'alimento' : 'alimentos'}, ${fmt.int(kcal)} kcal${r.avisos.length ? `. Confira ${r.avisos.join(' e ')}: os macros não batem com as calorias` : ''}`, {
+    duracao: r.avisos.length ? 9000 : 6000,
+    acao: 'Desfazer',
+    fn: () => {
+      novos.forEach((e) => apagarLinha('meal_entries', e.id));
+      antigos.forEach((e) => gravarLinha('meal_entries', e));
+      processarFila();
+      renderTelaAtual();
+    },
+  });
+}
+
+/* ----- Seletor da refeição: fichas em ordem de horário; o realce desliza até a escolhida ----- */
+
+function fichasDoAdd(a) {
+  const d = a.dietaId && dietaPorId(a.dietaId);
+  if (d) {
+    return refeicoesNaDieta(d).map((m) => {
+      const kcal = R.somarItens(itensDietaValores(d, m.id)).kcal;
+      return { id: m.id, nome: m.name, hora: m.default_time || '', sub: kcal ? `${fmt.int(kcal)} kcal` : 'vazia', tipo: kcal ? 'prevista' : 'vazia' };
+    });
+  }
+  const info = new Map(refeicoesNaLinha(a.data).map((r) => [r.id, r]));
+  const fichas = opcoesDoDia(a.data).map((m) => {
+    const r = info.get(m.id);
+    const tipo = r ? r.tipo : 'vazia';
+    return { id: m.id, nome: m.name, hora: r ? r.hora : m.default_time || '', tipo, sub: tipo === 'real' ? `${fmt.int(r.kcal)} kcal` : tipo === 'prevista' ? 'prevista' : 'vazia' };
+  }).sort((x, y) => (R.minutos(x.hora) ?? 1440) - (R.minutos(y.hora) ?? 1440));
+  return [...fichas, { id: '', nome: 'Outros', hora: '', sub: 'fora do plano', tipo: 'vazia' }];
+}
+
+function renderFichas(a) {
+  const box = $('#add-refeicoes');
+  const fichas = fichasDoAdd(a);
+  const chave = JSON.stringify([a.data, a.dietaId, fichas]);
+  const nova = box.dataset.chave !== chave;
+  if (nova) {
+    box.dataset.chave = chave;
+    box.innerHTML = `<span class="ficha-realce" aria-hidden="true"></span>${fichas.map((f) => `<button type="button" class="ficha is-${f.tipo}" role="radio" data-acao="add-refeicao" data-meal="${f.id}">
+      <span class="ficha-hora num">${f.hora || '·'}</span><span class="ficha-nome">${esc(f.nome)}</span><span class="ficha-sub num">${f.sub}</span></button>`).join('')}`;
+  }
+  const i = Math.max(0, fichas.findIndex((f) => f.id === (a.mealId || '')));
+  $$('.ficha', box).forEach((b, k) => { b.setAttribute('aria-checked', String(k === i)); b.tabIndex = k === i ? 0 : -1; });
+  requestAnimationFrame(() => {
+    const alvo = $$('.ficha', box)[i];
+    if (!alvo) return;
+    const realce = $('.ficha-realce', box);
+    if (nova) realce.style.transition = 'none';
+    realce.style.transform = `translateX(${alvo.offsetLeft}px)`;
+    if (nova) { realce.getBoundingClientRect(); realce.style.transition = ''; }
+    box.scrollTo({ left: alvo.offsetLeft - (box.clientWidth - alvo.offsetWidth) / 2, behavior: nova || semMovimento() ? 'auto' : 'smooth' });
+  });
 }
 
 function renderAdd() {
   const a = estado.add;
   const d = a.dietaId && dietaPorId(a.dietaId);
-  const lista = d ? refeicoesNaDieta(d) : opcoesDoDia(a.data);
   const plano = !d && dietaDoDia(a.data);
   const tipo = a.tipo || 0;
   $('#add-tipos').hidden = !!d;
@@ -2610,11 +2917,8 @@ function renderAdd() {
   const meal = derivados().refeicoes.get(a.mealId);
   $('#add-h').textContent = meal ? `Adicionar ${artigo(meal.name)} ${minuscula(meal.name)}` : 'Adicionar em Outros';
   $('#add-sub').textContent = d ? `Dieta · ${d.name}` : (a.data === R.hojeSP() ? 'Hoje' : dataMedia(a.data)) + (plano ? ' · ' + plano.name : '');
-  const doPlano = new Set(refeicoesNaDieta(plano).map((m) => m.id));
-  $('#add-refeicoes').innerHTML = lista.map((m) => `<button type="button" class="chip-ref press" data-acao="add-refeicao" data-meal="${m.id}" aria-pressed="${m.id === a.mealId}">${doPlano.has(m.id) ? ic(P.bandeira, 14) : ""}${esc(m.name)}</button>`).join('');
-  if (!d) $('#add-refeicoes').insertAdjacentHTML('beforeend', `<button class="chip-ref press" data-acao="add-refeicao" data-meal="" aria-pressed="${!a.mealId}">Outros</button>`);
-  requestAnimationFrame(() => $('#add-refeicoes [aria-pressed="true"]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' }));
-  if (tipo) { renderAddPainel(); renderPrato(a); return; }
+  renderFichas(a);
+  if (tipo) { renderAddPainel(); if (tipo === 2) renderFoto(a); else renderPrato(a); return; }
   $('#add-prato').replaceChildren();
   renderAddLista();
   renderAddPainel();
@@ -2887,7 +3191,7 @@ function confirmarAdd() {
   const entrada = {
     id: novoId(), user_id: usuario.id, date: a.data, meal_type_id: a.mealId, food_id: f.id, food_name: f.name,
     grams: arred(g, 1), kcal_100g: num(f.kcal_100g), protein_100g: num(f.protein_100g),
-    carb_100g: num(f.carb_100g), fat_100g: num(f.fat_100g), created_at: new Date().toISOString(),
+    carb_100g: num(f.carb_100g), fat_100g: num(f.fat_100g), created_at: momentoDoRegistro(a.data, a.mealId),
   };
   cache.meal_entries.push(entrada);
   gravarCache();
@@ -3200,8 +3504,8 @@ function abrirMenuRefeicao(mealId, data) {
       html: abrir,
       salvar: (v) => {
         if (!/^\d{2}:\d{2}/.test(v.hora)) return 'Escolha o horário.';
-        moverHoraRefeicao(data, mealId, v.hora.slice(0, 5));
-        aviso(`${nome} às ${v.hora.slice(0, 5)}`);
+        const hora = v.hora.slice(0, 5);
+        if (hora !== horaReal(itens)) avisarHorario(data, mealId, hora, definirHorario(data, mealId, hora));
         return null;
       },
       apagar: { rotulo: 'Apagar refeição', perigo: true, fn: () => apagarRefeicao(data, mealId) },
@@ -3210,30 +3514,30 @@ function abrirMenuRefeicao(mealId, data) {
     abrirEditor({
       titulo: nome,
       sub: `${dia} · ainda sem alimentos`,
-      campos: [{ k: 'hora', rotulo: 'Horário sugerido', dica: 'vale para todos os dias', tipo: 'time', valor: meal.default_time }],
+      campos: [{ k: 'hora', rotulo: 'Horário', dica: 'todos os dias, e o do lembrete', tipo: 'time', valor: meal.default_time }],
       html: abrir,
       salvar: (v) => {
         if (!/^\d{2}:\d{2}/.test(v.hora)) return 'Escolha o horário.';
-        gravarLinha('meal_types', { ...meal, default_time: v.hora.slice(0, 5) });
-        processarFila();
+        const hora = v.hora.slice(0, 5);
+        if (hora !== meal.default_time) avisarHorario(data, mealId, hora, definirHorario(data, mealId, hora));
         return null;
       },
     });
   }
 }
 
-/* Segurar abre um menu (cartões da linha do tempo) ou o editor (alimentos da refeição).
+/* Segurar abre o editor (alimentos da refeição).
+   Na linha do tempo, segurar levanta o cartão: ligarLinhaTempo.
    O elemento afunda enquanto o dedo segura (o tempo do gesto é deliberado); mexer o dedo
    (rolar a lista, deslizar o item) cancela. */
 const SEGURAR_MS = 480;
 function ligarSegurar(raiz, seletor, disparar) {
   let s = null;
   let bloquear = false;
-  const visual = (c) => c.closest('.ltv-cartao') || c;
   const cancelar = () => {
     if (!s) return;
     clearTimeout(s.t);
-    visual(s.c).classList.remove('is-segurando');
+    s.c.classList.remove('is-segurando');
     s = null;
   };
   const executar = (c) => {
@@ -3248,7 +3552,7 @@ function ligarSegurar(raiz, seletor, disparar) {
     if (b && b !== c && c.contains(b)) return;   // botões dentro (lixeira) não afundam o item
     cancelar();
     s = { c, id: e.pointerId, x: e.clientX, y: e.clientY };
-    visual(c).classList.add('is-segurando');
+    c.classList.add('is-segurando');
     s.t = setTimeout(() => { const alvo = s && s.c; cancelar(); if (alvo) executar(alvo); }, SEGURAR_MS);
   });
   raiz.addEventListener('pointermove', (e) => {
@@ -3271,7 +3575,6 @@ function ligarSegurar(raiz, seletor, disparar) {
 }
 
 function ligarSegurarCartoes() {
-  ligarSegurar($('#hoje'), '.lt-cartao, .ltv-corpo, .ltv-cartao.is-vazia', (c) => abrirMenuRefeicao(c.dataset.meal, c.dataset.data));
   ligarSegurar($('#refeicao'), '.item-linha[data-deslizar]', (c) => abrirEditarItem(c.closest('.item-wrap').dataset.id));
 }
 
@@ -3788,9 +4091,8 @@ function infoStatus(w, sem) {
   })[st.codigo];
 }
 
-function renderSemana() {
-  const el = $('#semana');
-  if (!cache.settings) { el.innerHTML = carregandoHTML(); return; }
+/** Resumo da semana: o segundo lado da aba Plano. */
+function semanaHTML() {
   const c = cfg();
   const lista = semanas();
   const atual = lista.length;
@@ -3819,10 +4121,10 @@ function renderSemana() {
         <span class="regua-ideal" style="left:${pos(c.ganhoIdeal)}%"></span>
         <span class="regua-marcador" aria-hidden="true" style="transform: translateX(${pos(s.ritmo).toFixed(1)}%)"><span></span></span>
       </div>
-      <div class="regua-rotulos num"><span style="left:0">lento</span>
+      <div class="regua-rotulos num"><span class="ponta" style="left:0">lento</span>
         <span class="meio" style="left:${pos(c.ganhoMin)}%">${fmt.d2(c.ganhoMin)}</span>
         <span class="meio ideal" style="left:${pos(c.ganhoIdeal)}%">${fmt.d2(c.ganhoIdeal)} ideal</span>
-        <span class="meio" style="left:${pos(c.ganhoMax)}%">${fmt.d2(c.ganhoMax)}</span><span style="right:0">rápido</span></div>
+        <span class="meio" style="left:${pos(c.ganhoMax)}%">${fmt.d2(c.ganhoMax)}</span><span class="ponta" style="right:0">rápido</span></div>
     </div>` : '';
 
   // Sugestão de calorias (Semanal AA)
@@ -3884,9 +4186,7 @@ function renderSemana() {
     ['Dobra abdominal', s.dDobraAnt === null ? (w === 1 ? 'base da medição' : 'sem a semana anterior') : `${sinal(s.dDobraAnt, fmt.d1, 0.04)} vs semana anterior · limite ${fmt.d1(c.limiteDobra)}`, dd(s.dDobraS1, fmt.d1, 'mm')],
   ].map(([n, sub, v]) => `<div><dt><b>${n}</b><span class="num">${sub}</span></dt><dd class="num">${v}</dd></div>`).join('');
 
-  el.innerHTML = `
-    <header class="cabecalho"><p class="sobretitulo">Como foi a semana</p><h1 class="titulo">Resumo da semana</h1></header>
-    <div class="nav-semana">
+  return `<div class="nav-semana">
       <button type="button" class="press" data-acao="semana-mudar" data-d="-1" aria-label="Semana anterior" ${w <= 1 ? 'disabled' : ''}>${ic(P.voltar, 18, 2.2)}</button>
       <div class="centro" aria-live="polite"><b class="num">Semana ${w}</b><span class="num">${intervalo(s.inicio, s.fim)}</span></div>
       <button type="button" class="press" data-acao="semana-mudar" data-d="1" aria-label="Próxima semana" ${w >= atual ? 'disabled' : ''}>${ic(P.avancar, 18, 2.2)}</button>
@@ -3917,7 +4217,7 @@ function aplicarMeta() {
   const d = dietaDoDia(prox);
   if (d) {
     if (num(d.kcal) !== s.sugestao.valor) { salvarDieta(d, { kcal: s.sugestao.valor }); vibrar(10); aviso(`${d.name}: meta de ${fmt.int(s.sugestao.valor)} kcal`); }
-    renderSemana();
+    renderPlano();
     return;
   }
   const existente = cache.kcal_targets.find((t) => t.effective_from === prox);
@@ -3930,200 +4230,439 @@ function aplicarMeta() {
     vibrar(10);
   }
   processarFila();
-  renderSemana();
+  renderPlano();
 }
 
-/* ---------- 4k. Evolução (gráficos em SVG, sem biblioteca) ---------- */
+/* ---------- 4k. Evolução (gráficos em SVG, sem biblioteca) ----------
+   Um gráfico = um ou mais painéis empilhados com o mesmo eixo de tempo (nunca dois eixos y no
+   mesmo painel). Em repouso, só as linhas. Com o dedo em cima aparecem a linha de referência, um
+   ponto em cada curva e a leitura do dia; ao soltar, somem. O que se lê fica em `graficos`. */
 
-/** Escala linear do gráfico: x e y em unidades de dado → pixels. */
-function escalaGrafico(W, H, x0, x1, y0, y1) {
-  const PX = 8; const PT = 14; const PB = 12;
-  return {
-    x: (v) => PX + ((v - x0) / ((x1 - x0) || 1)) * (W - 2 * PX),
-    y: (v) => PT + (1 - (v - y0) / ((y1 - y0) || 1)) * (H - PT - PB),
-    base: H - PB,
+const PERIODOS = [7, 30, 90, Infinity];
+const PERIODOS_NOMES = ['7 dias', '30 dias', '90 dias', 'Tudo'];
+const GRAF_EIXO = 36;             // coluna dos valores, à direita (--graf-eixo)
+const graficos = new Map();       // id → { W, x0, x1, leituras }
+
+const grafX = (g, x) => 3 + ((x - g.x0) / ((g.x1 - g.x0) || 1)) * (g.W - 6);
+
+/** Linha: contínua entre registros seguidos, clara onde faltam dias. */
+function tracosHTML(c, X, Y) {
+  let cheio = ''; let claro = ''; let ant = null;
+  c.pts.forEach((p) => {
+    const xy = `${X(p.x).toFixed(1)} ${Y(p.y).toFixed(1)}`;
+    if (!ant) cheio += `M${xy}`;
+    else if (p.x - ant.x > (c.passo || 1)) { claro += `M${X(ant.x).toFixed(1)} ${Y(ant.y).toFixed(1)}L${xy}`; cheio += `M${xy}`; } else cheio += `L${xy}`;
+    ant = p;
+  });
+  const traco = (d, op) => (d ? `<path d="${d}" fill="none" style="stroke:var(--${c.cor})" stroke-width="${c.larg || 2}" stroke-opacity="${op}" stroke-linecap="round" stroke-linejoin="round"${c.trac ? ` stroke-dasharray="${c.trac}"` : ''}/>` : '');
+  return traco(claro, 0.3) + traco(cheio, c.op || 1);
+}
+
+function barrasHTML(c, X, Y, larg) {
+  const zero = Y(0);
+  return c.pts.map((p) => {
+    const x = X(p.x) - larg / 2; const y = Y(p.y); const alt = Math.max(1.5, Math.abs(y - zero)); const r = Math.min(4, larg / 2, alt);
+    const cima = p.y >= 0;
+    // Ponta arredondada só do lado do valor; a base fica reta no zero.
+    const d = cima ? `M${x} ${zero}v${-(alt - r)}q0 ${-r} ${r} ${-r}h${larg - 2 * r}q${r} 0 ${r} ${r}v${alt - r}z`
+      : `M${x} ${zero}v${alt - r}q0 ${r} ${r} ${r}h${larg - 2 * r}q${r} 0 ${r} ${-r}v${-(alt - r)}z`;
+    return `<path d="${d}" style="fill:var(--${cima ? c.cor : c.corNeg})"/>`;
+  }).join('');
+}
+
+/** g: { id, x0, x1, xl: [[x, rótulo]], paineis: [{ h, titulo, camadas }], leituras, rotulo } */
+function graficoHTML(g, largura) {
+  const W = largura - GRAF_EIXO;
+  const reg = { W, x0: g.x0, x1: g.x1, leituras: g.leituras, tique: g.leituras.length <= 31 };
+  graficos.set(g.id, reg);
+  const X = (x) => grafX(reg, x);
+  const passoPx = (W - 6) / ((g.x1 - g.x0) || 1);
+  const paineis = g.paineis.map((p, i) => {
+    const valores = (p.incluir || []).concat(p.camadas.flatMap((c) => (c.tipo === 'faixa' ? [c.de, c.ate] : c.fora ? [] : c.pts.map((q) => q.y))));
+    let mn = Math.min(...valores); let mx = Math.max(...valores);
+    if (mx - mn < (p.min || 0)) { const meio = (mn + mx) / 2; mn = meio - p.min / 2; mx = meio + p.min / 2; }   // variação mínima: o ruído não vira montanha
+    const e = R.escalaBonita(mn, mx, p.h < 90 ? 2 : 3);
+    const Y = (v) => 6 + (1 - (v - e.y0) / (e.y1 - e.y0)) * (p.h - 12);
+    p.Y = Y;
+    const n = nf(e.casas, e.casas);
+    const camadas = p.camadas.map((c) => {
+      if (c.tipo === 'faixa') return `<rect x="0" width="${W}" y="${Y(c.ate).toFixed(1)}" height="${(Y(c.de) - Y(c.ate)).toFixed(1)}" rx="4" style="fill:var(--graf-faixa)"/>`;
+      if (c.tipo === 'barras') return barrasHTML(c, X, Y, Math.max(2, Math.min(28, passoPx * (c.passo || 1) * 0.68)));
+      const fim = c.area && c.pts.length > 1 ? `<path d="${c.pts.map((q, k) => `${k ? 'L' : 'M'}${X(q.x).toFixed(1)} ${Y(q.y).toFixed(1)}`).join('')}V${p.h}H${X(c.pts[0].x).toFixed(1)}Z" fill="url(#gr-${g.id}-${i})"/>` : '';
+      return fim + tracosHTML(c, X, Y);
+    }).join('');
+    const area = p.camadas.find((c) => c.area);
+    const rot = p.camadas.filter((c) => c.rotulos).flatMap((c) => c.pts.map((q) => `<span class="graf-rot num" style="left:${X(q.x).toFixed(1)}px;top:${(q.y >= 0 ? Y(q.y) - 17 : Y(q.y) + 3).toFixed(1)}px">${sinal(q.y)}</span>`)).join('');
+    return `${p.titulo || ''}<div class="graf-painel" style="height:${p.h}px">
+      <svg width="${W}" height="${p.h}" viewBox="0 0 ${W} ${p.h}" aria-hidden="true">
+        <defs><clipPath id="gc-${g.id}-${i}"><rect x="-4" y="0" width="${W + 8}" height="${p.h}"/></clipPath>
+          ${area ? `<linearGradient id="gr-${g.id}-${i}" x1="0" y1="0" x2="0" y2="1"><stop offset="0" style="stop-color:var(--${area.cor})" stop-opacity="0.16"/><stop offset="1" style="stop-color:var(--${area.cor})" stop-opacity="0"/></linearGradient>` : ''}</defs>
+        ${e.marcas.map((v) => `<path d="M0 ${Y(v).toFixed(1)}H${W}" style="stroke:var(--${v === 0 && p.zero ? 'graf-zero' : 'grade'})" stroke-width="1"/>`).join('')}
+        <g clip-path="url(#gc-${g.id}-${i})">${camadas}</g></svg>
+      ${e.marcas.map((v) => `<span class="eixo-y num" style="top:${(Y(v) - 7).toFixed(1)}px">${p.zero && v > 0 ? '+' : ''}${n.format(v).replace('-', '−')}</span>`).join('')}
+      ${rot}<span class="graf-cursor"></span></div>`;
+  }).join('');
+  g.leituras.forEach((l) => l.pontos.forEach((q) => { q.py = g.paineis[q.p].Y(q.y); }));
+  const maxPontos = Math.max(0, ...g.leituras.map((l) => l.pontos.length));
+  const ult = g.leituras.length - 1;
+  return `<div class="graf-plot" data-graf="${g.id}" tabindex="0" role="slider" aria-label="${esc(g.rotulo)}" aria-orientation="horizontal"
+      aria-valuemin="0" aria-valuemax="${ult}" aria-valuenow="${ult}" aria-valuetext="${esc(textoLeitura(g.leituras[ult]))}">
+      ${paineis}
+      <div class="graf-x num" style="width:${W}px">${g.xl.map(([x, t], i) => `<span class="${g.xl.length > 1 && i === 0 && X(x) < 12 ? 'is-ini' : i === g.xl.length - 1 && X(x) > W - 12 ? 'is-fim' : ''}" style="left:${X(x).toFixed(1)}px">${t}</span>`).join('')}</div>
+      ${'<span class="graf-ponto" aria-hidden="true"></span>'.repeat(maxPontos)}
+      <div class="graf-dica num" aria-hidden="true"></div>
+    </div>`;
+}
+
+const textoLeitura = (l) => (l ? `${l.titulo}: ${l.itens.map((i) => `${i.rot} ${i.v}${i.u ? ' ' + i.u : ''}`).join(', ')}` : '');
+
+/* ----- O dedo na curva ----- */
+
+/** Mostra a leitura i do gráfico: linha de referência, ponto em cada curva e os valores. */
+function lerGrafico(plot, i) {
+  const g = graficos.get(plot.dataset.graf);
+  const l = g && g.leituras[i];
+  if (!l) return;
+  const novo = !plot.classList.contains('is-lendo');
+  if (!novo && plot.dataset.i === String(i)) return;
+  plot.dataset.i = i;
+  const x = grafX(g, l.x);
+  $$('.graf-cursor', plot).forEach((c) => { c.style.transform = `translateX(${x.toFixed(1)}px)`; });
+  const topo = plot.getBoundingClientRect().top;
+  const paineis = $$('.graf-painel', plot).map((p) => p.getBoundingClientRect().top - topo);
+  $$('.graf-ponto', plot).forEach((b, k) => {
+    const q = l.pontos[k];
+    b.classList.toggle('is-vazio', !q);
+    if (!q) return;
+    b.style.transform = `translate(${x.toFixed(1)}px, ${(paineis[q.p] + q.py).toFixed(1)}px)`;
+    b.style.setProperty('--cor', `var(--${q.cor})`);
+  });
+  const dica = $('.graf-dica', plot);
+  dica.innerHTML = `<span class="gd-data">${l.titulo}</span><span class="gd-itens">${l.itens.map((it) => `<span class="gd-item"><span class="gd-rot">${it.cor ? `<i style="background:var(--${it.cor})"></i>` : ''}${it.rot}</span><b>${it.v}${it.u ? `<small> ${it.u}</small>` : ''}</b></span>`).join('')}</span>`;
+  const larg = dica.offsetWidth;
+  const total = plot.clientWidth;
+  dica.style.transform = `translateX(${Math.max(-6, Math.min(total - larg + 6, x - larg / 2)).toFixed(1)}px)`;
+  plot.setAttribute('aria-valuenow', i);
+  plot.setAttribute('aria-valuetext', textoLeitura(l));
+  if (novo) {
+    plot.classList.add('is-lendo');
+    const card = plot.closest('.graf');
+    if (card) card.classList.add('is-lendo');
+  }
+}
+
+function soltarGrafico(plot) {
+  if (!plot) return;
+  plot.classList.remove('is-lendo');
+  const card = plot.closest('.graf');
+  if (card) card.classList.remove('is-lendo');
+}
+
+/** Medidas: a linha pequena também responde ao dedo (o valor à direita vira o da semana tocada). */
+function lerSpark(linha, i) {
+  const { vals, sem, casas } = graficos.get(linha.dataset.spark);
+  linha.classList.add('is-lendo');
+  $('.graf-cursor', linha).style.transform = `translateX(${sparkX(i, vals.length).toFixed(1)}px)`;
+  $('.v', linha).textContent = fmt[casas](vals[i]);
+  $('.d', linha).textContent = `S${sem[i]}`;
+}
+function soltarSpark(linha) {
+  if (!linha) return;
+  const { vals, casas } = graficos.get(linha.dataset.spark);
+  linha.classList.remove('is-lendo');
+  $('.v', linha).textContent = fmt[casas](vals[vals.length - 1]);
+  $('.d', linha).textContent = sinal(vals[vals.length - 1] - vals[0], fmt.d1, 0.04);
+}
+
+/* Deslizar para os lados lê a curva; para cima ou para baixo continua rolando a tela. */
+function ligarGraficos() {
+  const raiz = $('#evolucao');
+  let s = null; let sumir = null; let ultimoTique = 0;
+  const alvoDe = (e) => e.target.closest('.graf-plot, .linha-spark');
+  const ler = (el, clientX) => {
+    if (el.matches('.linha-spark')) {
+      const { vals } = graficos.get(el.dataset.spark);
+      const r = $('svg', el).getBoundingClientRect();
+      lerSpark(el, R.maisPerto(vals.map((_, i) => r.left + sparkX(i, vals.length)), clientX));
+      return;
+    }
+    const g = graficos.get(el.dataset.graf);
+    const x = clientX - el.getBoundingClientRect().left;
+    const antes = el.dataset.i;
+    const lendo = el.classList.contains('is-lendo');
+    lerGrafico(el, R.maisPerto(g.leituras.map((l) => grafX(g, l.x)), x));
+    if (lendo && g.tique && el.dataset.i !== antes && performance.now() - ultimoTique > 45) { ultimoTique = performance.now(); vibrar(3); }
   };
+  const soltar = (el) => { if (el.isConnected) { if (el.matches('.linha-spark')) soltarSpark(el); else soltarGrafico(el); } };
+  const ativar = (x) => {
+    if (!s) return;
+    clearTimeout(s.t);
+    s.ativo = true;
+    ler(s.el, x);
+  };
+  const fimAgora = () => { if (sumir) { clearTimeout(sumir.t); soltar(sumir.el); sumir = null; } };
+  raiz.addEventListener('pointerdown', (e) => {
+    const el = alvoDe(e);
+    if (!el || s || e.button > 0) return;
+    if (sumir && sumir.el !== el) fimAgora();
+    if (sumir) { clearTimeout(sumir.t); sumir = null; }
+    s = { el, id: e.pointerId, x: e.clientX, y: e.clientY, ativo: false };
+    s.t = setTimeout(() => ativar(s ? s.x : 0), 140);
+  });
+  raiz.addEventListener('pointermove', (e) => {
+    if (!s) {
+      if (e.pointerType !== 'mouse') return;      // no computador, basta passar o mouse
+      const el = alvoDe(e);
+      if (sumir && sumir.el !== el) fimAgora();
+      if (el) { ler(el, e.clientX); if (sumir) clearTimeout(sumir.t); sumir = { el, t: 0 }; }
+      return;
+    }
+    if (e.pointerId !== s.id) return;
+    const dx = Math.abs(e.clientX - s.x); const dy = Math.abs(e.clientY - s.y);
+    if (!s.ativo && dx > 4 && dx > dy) ativar(e.clientX);
+    else if (!s.ativo && dy > 8) clearTimeout(s.t);          // rolando a tela
+    if (s.ativo) ler(s.el, e.clientX);
+  });
+  const fim = (e) => {
+    if (!s || e.pointerId !== s.id) return;
+    const { el, ativo, t, x, y } = s;
+    clearTimeout(t);
+    s = null;
+    if (e.type === 'pointercancel') { soltar(el); return; }
+    if (!ativo) { if (Math.abs(e.clientY - y) > 8) return; ler(el, x); }
+    sumir = { el, t: setTimeout(() => { soltar(el); sumir = null; }, ativo ? 250 : 1600) };   // um toque deixa a leitura por um instante
+  };
+  document.addEventListener('pointerup', fim);
+  document.addEventListener('pointercancel', fim);
+  raiz.addEventListener('pointerleave', () => { if (!s) fimAgora(); });
+  raiz.addEventListener('touchmove', (e) => { if (s && s.ativo) e.preventDefault(); }, { passive: false });
+  raiz.addEventListener('keydown', (e) => {
+    const el = e.target.closest && e.target.closest('.graf-plot');
+    const passo = { ArrowLeft: -1, ArrowDown: -1, ArrowRight: 1, ArrowUp: 1, PageDown: -7, PageUp: 7, Home: -Infinity, End: Infinity }[e.key];
+    if (!el || !passo) return;
+    e.preventDefault();
+    const n = graficos.get(el.dataset.graf).leituras.length;
+    const atual = Number(el.getAttribute('aria-valuenow'));
+    lerGrafico(el, Math.max(0, Math.min(n - 1, el.classList.contains('is-lendo') ? atual + passo : Math.min(n - 1, atual))));
+  });
+  raiz.addEventListener('focusout', (e) => { const el = e.target.closest && e.target.closest('.graf-plot'); if (el) soltarGrafico(el); });
 }
-const caminho = (pts, s) => pts.map((p, i) => (i ? 'L' : 'M') + s.x(p[0]).toFixed(1) + ' ' + s.y(p[1]).toFixed(1)).join(' ');
-const area = (pts, s) => (pts.length ? caminho(pts, s) + ` L${s.x(pts[pts.length - 1][0]).toFixed(1)} ${s.base} L${s.x(pts[0][0]).toFixed(1)} ${s.base} Z` : '');
-const bolinhas = (pts, s, r) => pts.map((p) => {
-  const cx = s.x(p[0]); const cy = s.y(p[1]);
-  return `M${(cx - r).toFixed(1)} ${cy.toFixed(1)} a${r} ${r} 0 1 0 ${2 * r} 0 a${r} ${r} 0 1 0 ${-2 * r} 0`;
-}).join(' ');
 
-function gradeY(y0, y1) {
-  const faixa = y1 - y0;
-  const passo = faixa <= 3 ? 0.5 : faixa <= 6 ? 1 : 2;
-  const v = [];
-  for (let g = Math.ceil(y0 / passo) * passo; g <= y1 + 1e-9; g += passo) v.push(arred(g, 2));
-  return { v, casas: passo < 1 ? 1 : 0 };
-}
+/* ----- Os dados de cada gráfico ----- */
 
-function dadosGrafico(modo) {
-  const c = cfg();
+/** Dias do período escolhido (até hoje, sem passar do primeiro registro) e os do período anterior. */
+function janelaEvolucao() {
   const d = derivados();
   const hoje = R.hojeSP();
+  const gord = cache.daily_logs.filter((l) => num(l.body_fat_pct) !== null).map((l) => l.date);
+  const datas = [cfg().inicio, ...Object.keys(d.pesos), ...Object.keys(d.kcal), ...gord].filter((x) => x && x <= hoje).sort();
+  const primeiro = datas[0] || hoje;
+  const total = R.diasEntre(primeiro, hoje) + 1;
+  const periodo = PERIODOS[estado.evoPeriodo];
+  const n = Math.min(periodo, total);
+  const dias = Array.from({ length: n }, (_, i) => R.somarDias(hoje, i + 1 - n));
+  const antes = Number.isFinite(periodo) ? Array.from({ length: periodo }, (_, i) => R.somarDias(hoje, i + 1 - 2 * periodo)).filter((x) => x >= primeiro) : [];
+  return { dias, n, hoje, periodo, antes: antes.length >= periodo / 2 ? antes : [] };
+}
+
+/** Rótulos do eixo do tempo: os dias da semana em 7 dias; quatro datas nos outros. */
+function rotulosTempo(dias) {
+  const n = dias.length;
+  if (n <= 7) return dias.map((iso, i) => [i, DIAS[partesData(iso).dow].slice(0, 3).toLowerCase()]);
+  return [0, 1, 2, 3].map((k) => Math.round(((n - 1) * k) / 3)).map((i) => [i, diaMes(dias[i])]);
+}
+
+/** Um dia ainda aberto (hoje, sem fechar) só entra nos gráficos de consumo quando fecha. */
+const diaAberto = (iso) => iso === R.hojeSP() && !(logDo(iso) || {}).closed_at;
+
+/** Série de consumo (kcal ou gramas) do período: por dia ou, em históricos longos, por semana. */
+function serieConsumo(j, valorEm, metaEm) {
+  const valores = j.dias.map((iso) => (diaAberto(iso) ? null : valorEm(iso)));
+  const fechados = valores.filter((v) => v !== null);
+  const pts = j.n > 100
+    ? R.agruparSerie(valores, 7).map((b) => ({ x: (b.de + b.ate) / 2, y: b.media, titulo: `${intervalo(j.dias[b.de], j.dias[b.ate])} · média`, i: b.ate }))
+    : valores.map((v, i) => ({ x: i, y: v, titulo: dataMedia(j.dias[i]), i })).filter((p) => p.y !== null);
+  const meta = [];
+  j.dias.forEach((iso, i) => {
+    const m = metaEm(iso);
+    if (m === null) return;
+    if (meta.length && meta[meta.length - 1].y !== m) meta.push({ x: i - 0.5, y: meta[meta.length - 1].y }, { x: i - 0.5, y: m });
+    if (!meta.length || i === j.n - 1) meta.push({ x: i, y: m });
+  });
+  const antes = R.media(j.antes.map(valorEm));
+  const media = R.media(fechados);
+  return { pts, meta, media, registros: fechados.length, dif: antes === null || media === null ? null : media - antes, passo: j.n > 100 ? 7.5 : 1, metaEm: (i) => metaEm(j.dias[i]) };
+}
+
+const chipDif = (dif, texto, hint, eps = 0.5) => (dif === null || dif === undefined ? '' : `<div class="evo-dir"><span class="chip chip-26 chip-icone num c-neutro">${Math.abs(dif) < eps ? '' : ic(dif > 0 ? P.cima : P.baixo, 13, 2.6)}${texto}</span><span class="cc-hint">${hint}</span></div>`);
+
+function topoGrafico({ id, titulo, valor, unidade, sub, chip = '' }) {
+  return `<div class="graf-topo"><div class="col2"><h2 id="g-${id}-h">${titulo}</h2>
+      <p class="evo-valor num"><span class="n">${valor}</span>${unidade ? `<span class="u">${unidade}</span>` : ''}</p>${sub ? `<p class="graf-sub num">${sub}</p>` : ''}</div>${chip}</div>`;
+}
+const cartaoGrafico = (id, miolo) => `<section class="cartao graf" aria-labelledby="g-${id}-h">${miolo}</section>`;
+const vazioGrafico = (t) => `<div class="vazio-grafico">${t}</div>`;
+const leg = (cls, cor, rot) => `<li><span class="${cls}" style="--cor:var(--${cor})" aria-hidden="true"></span>${rot}</li>`;
+
+function graficoPeso(j, largura) {
+  const c = cfg();
+  const d = derivados();
+  const bruto = []; const media = [];
+  j.dias.forEach((iso, x) => {
+    if (d.pesos[iso] !== undefined) bruto.push({ x, y: d.pesos[iso] });
+    const m = R.mediaPeso7(d.pesos, iso);
+    if (m !== null) media.push({ x, y: m });
+  });
+  const ultM = media[media.length - 1];
+  const dif = media.length > 1 ? ultM.y - media[0].y : null;
+  const topo = topoGrafico({ id: 'peso', titulo: 'Peso · média de 7 dias', valor: ultM ? fmt.d2(ultM.y) : '—', unidade: 'kg',
+    chip: chipDif(dif, dif === null ? '' : `${fmt.d2(Math.abs(dif))} kg`, 'no período', 0.005) });
+  if (media.length < 2) return cartaoGrafico('peso', topo + vazioGrafico('Registre o peso por alguns dias para ver a curva.'));
+  const ideal = (iso) => c.pesoInicial + (c.ganhoIdeal * R.diasEntre(c.inicio, iso)) / 7;
+  const ini = Math.max(0, R.diasEntre(j.dias[0], c.inicio));
+  const linhaIdeal = [{ x: ini, y: ideal(j.dias[ini] || j.hoje) }, { x: j.n - 1, y: ideal(j.hoje) }];
+  const perto = linhaIdeal.every((p, k) => Math.abs(p.y - (k ? ultM : media[0]).y) < 1.5);
+  const porDia = new Map(bruto.map((p) => [p.x, p.y]));
+  return cartaoGrafico('peso', topo + graficoHTML({
+    id: 'peso', x0: 0, x1: j.n - 1, xl: rotulosTempo(j.dias), rotulo: 'Evolução do peso',
+    paineis: [{ h: 168, min: 1, camadas: [
+      { cor: 'graf-ref', pts: linhaIdeal, trac: '3 5', larg: 1.6, passo: Infinity, fora: !perto },
+      { cor: 'graf-peso-claro', pts: bruto, larg: 1.5, passo: Infinity },
+      { cor: 'graf-peso', pts: media, larg: 2.4, passo: Infinity, area: true }] }],
+    leituras: media.map((p) => ({ x: p.x, titulo: dataMedia(j.dias[p.x]),
+      itens: [...(porDia.has(p.x) ? [{ rot: 'Pesagem', v: fmt.d1(porDia.get(p.x)), u: 'kg', cor: 'graf-peso-claro' }] : []), { rot: 'Média 7 dias', v: fmt.d2(p.y), u: 'kg', cor: 'graf-peso' }],
+      pontos: [{ p: 0, y: p.y, cor: 'graf-peso' }] })),
+  }, largura) + `<ul class="legenda" aria-label="Legenda">${leg('leg-linha', 'graf-peso', 'Média 7 dias')}${leg('leg-linha', 'graf-peso-claro', 'Pesagem')}${leg('leg-trac', 'graf-ref', 'Ritmo ideal')}</ul>`);
+}
+
+/** Peso e saldo de calorias: dois painéis, um cursor. */
+function graficoPesoSaldo(j, largura) {
+  const c = cfg();
+  const d = derivados();
+  const pesoEm = j.dias.map((iso) => R.mediaPeso7(d.pesos, iso));
+  const saldos = j.dias.map((iso) => (diaAberto(iso) ? null : R.saldoDia(d.kcal[iso] ?? null, d.gasto[iso] ?? null)));
+  const comPeso = pesoEm.map((y, x) => ({ x, y })).filter((p) => p.y !== null);
+  const validos = saldos.filter((v) => v !== null);
+  const media = R.media(validos);
+  const difPeso = comPeso.length > 1 ? comPeso[comPeso.length - 1].y - comPeso[0].y : null;
+  const titulo = '<h2 id="g-saldo-h">Peso e saldo de calorias</h2>';
+  if (validos.length < 2 || comPeso.length < 2) return cartaoGrafico('saldo', `<div class="graf-topo"><div class="col2">${titulo}</div></div>${vazioGrafico('A comparação aparece quando houver peso, refeições e gasto registrados.')}`);
+  const semanal = j.n > 45;
+  const barras = semanal
+    ? R.agruparSerie(saldos, 7).map((b) => ({ x: (b.de + b.ate) / 2, y: b.media, titulo: `${intervalo(j.dias[b.de], j.dias[b.ate])} · média`, i: b.ate }))
+    : saldos.map((y, x) => ({ x, y, titulo: dataMedia(j.dias[x]), i: x })).filter((p) => p.y !== null);
+  const leituras = (semanal ? barras : j.dias.map((iso, x) => ({ x, y: saldos[x], titulo: dataMedia(iso), i: x })).filter((p) => p.y !== null || pesoEm[p.i] !== null))
+    .map((b) => {
+      const p = pesoEm[b.i];
+      const yPeso = p === null ? null : (semanal ? pesoEm[Math.round(b.x)] ?? p : p);
+      return { x: b.x, titulo: b.titulo,
+        itens: [{ rot: 'Peso', v: yPeso === null ? '—' : fmt.d2(yPeso), u: 'kg', cor: 'graf-peso' }, { rot: b.y === null ? 'Saldo' : b.y >= 0 ? 'Superávit' : 'Déficit', v: b.y === null ? '—' : sinal(b.y), u: 'kcal', cor: b.y !== null && b.y < 0 ? 'graf-deficit' : 'graf-superavit' }],
+        pontos: yPeso === null ? [] : [{ p: 0, y: yPeso, cor: 'graf-peso' }] };
+    });
+  const pos = validos.filter((v) => v > 0).length;
+  const nota = `${pos} de ${validos.length} dias em superávit. No período, o peso ${Math.abs(difPeso) < 0.05 ? 'ficou estável' : `${difPeso > 0 ? 'subiu' : 'desceu'} ${fmt.d1(Math.abs(difPeso))} kg`}.`;
+  return cartaoGrafico('saldo', `<div class="graf-topo"><div class="col2">${titulo}
+      <p class="evo-valor num"><span class="n">${sinal(media)}</span><span class="u">kcal/dia</span></p></div>
+      ${chipDif(difPeso, `${fmt.d2(Math.abs(difPeso))} kg`, 'de peso', 0.005)}</div>` + graficoHTML({
+    id: 'saldo', x0: -0.5, x1: j.n - 0.5, xl: rotulosTempo(j.dias), rotulo: 'Peso e saldo de calorias, dia a dia',
+    paineis: [
+      { h: 92, min: 0.6, titulo: '<h3 class="graf-nome">Peso</h3>', camadas: [{ cor: 'graf-peso', pts: comPeso, larg: 2.4, passo: Infinity }] },
+      { h: 112, zero: true, incluir: [0], titulo: `<h3 class="graf-nome">Saldo ${semanal ? 'médio por semana' : 'do dia'}</h3>`,
+        camadas: [{ tipo: 'faixa', de: c.saldoMin, ate: c.saldoMax }, { tipo: 'barras', pts: barras, cor: 'graf-superavit', corNeg: 'graf-deficit', passo: semanal ? 7 : 1 }] }],
+    leituras,
+  }, largura) + `<ul class="legenda" aria-label="Legenda">${leg('leg-bloco', 'graf-superavit', 'Superávit')}${leg('leg-bloco', 'graf-deficit', 'Déficit')}${leg('leg-bloco', 'graf-faixa', `Faixa do plano, +${fmt.int(c.saldoMin)} a +${fmt.int(c.saldoMax)}`)}</ul>
+    <p class="nota-caixa">${nota}</p>`);
+}
+
+function graficoCalorias(j, largura) {
+  const d = derivados();
+  const s = serieConsumo(j, (iso) => d.kcal[iso] ?? null, metaKcalEm);
+  const topo = topoGrafico({ id: 'kcal', titulo: 'Calorias por dia', valor: s.media === null ? '—' : fmt.int(s.media), unidade: 'kcal',
+    sub: `média de ${s.registros} ${s.registros === 1 ? 'dia' : 'dias'} · meta ${fmt.int(metaKcalEm(j.hoje))}`,
+    chip: chipDif(s.dif, s.dif === null ? '' : `${fmt.int(Math.abs(s.dif))} kcal`, `vs. ${j.periodo} dias antes`) });
+  if (s.pts.length < 2) return cartaoGrafico('kcal', topo + vazioGrafico('Registre as refeições por alguns dias para ver a curva.'));
+  return cartaoGrafico('kcal', topo + graficoHTML({
+    id: 'kcal', x0: 0, x1: j.n - 1, xl: rotulosTempo(j.dias), rotulo: 'Evolução das calorias ingeridas',
+    paineis: [{ h: 140, camadas: [{ cor: 'graf-ref', pts: s.meta, trac: '3 5', larg: 1.6, passo: Infinity }, { cor: 'graf-kcal', pts: s.pts, larg: 2.2, passo: s.passo }] }],
+    leituras: s.pts.map((p) => ({ x: p.x, titulo: p.titulo, itens: [{ rot: 'Ingeridas', v: fmt.int(p.y), u: 'kcal', cor: 'graf-kcal' }, { rot: 'Meta', v: fmt.int(s.metaEm(p.i)), u: 'kcal', cor: 'graf-ref' }], pontos: [{ p: 0, y: p.y, cor: 'graf-kcal' }] })),
+  }, largura) + `<ul class="legenda" aria-label="Legenda">${leg('leg-linha', 'graf-kcal', 'Ingeridas')}${leg('leg-trac', 'graf-ref', 'Meta do plano')}</ul>`);
+}
+
+/** Um cartão por macro: proteína, carboidratos e gorduras, em gramas. */
+function graficoMacro(j, m, largura) {
+  const d = derivados();
+  const { icone, nome } = { p: { icone: 'prot', nome: 'Proteínas' }, c: { icone: 'carb', nome: 'Carboidratos' }, g: { icone: 'gord', nome: 'Gorduras' } }[m.t];
+  const cor = `graf-${icone}`;
+  const id = m.k;
+  const alvo = (iso) => { const g = metasMacro(iso)[m.k]; return g ? num(g.target_g) : null; };
+  const s = serieConsumo(j, (iso) => (macroIncompleto(iso, m) ? null : (d.totais.get(iso) || {})[m.t] ?? null), alvo);
+  const g = metasMacro(j.hoje)[m.k];
+  const regra = !g ? '' : g.rule === 'range' && num(g.low_g) !== null ? `faixa ${fmt.int(num(g.low_g))}–${fmt.int(num(g.high_g))} g` : g.rule === 'max' ? `máximo ${fmt.int(num(g.high_g) ?? num(g.target_g))} g` : `mínimo ${fmt.int(num(g.target_g))} g`;
+  const topo = topoGrafico({ id, titulo: `<span class="graf-ic">${icMacro(icone, 15)}${nome} por dia</span>`, valor: s.media === null ? '—' : fmt.int(s.media), unidade: 'g', sub: `média${regra ? ' · ' + regra : ''}`,
+    chip: chipDif(s.dif, s.dif === null ? '' : `${fmt.int(Math.abs(s.dif))} g`, `vs. ${j.periodo} dias antes`) });
+  if (s.pts.length < 2) return cartaoGrafico(id, topo + vazioGrafico('A curva aparece com alguns dias de macros completos.'));
+  return cartaoGrafico(id, topo + graficoHTML({
+    id, x0: 0, x1: j.n - 1, xl: rotulosTempo(j.dias), rotulo: `Evolução de ${nome.toLowerCase()} em gramas`,
+    paineis: [{ h: 112, camadas: [...(s.meta.length ? [{ cor: 'graf-ref', pts: s.meta, trac: '3 5', larg: 1.6, passo: Infinity }] : []), { cor, pts: s.pts, larg: 2.2, passo: s.passo }] }],
+    leituras: s.pts.map((p) => ({ x: p.x, titulo: p.titulo, itens: [{ rot: nome, v: fmt.int(p.y), u: 'g', cor }, ...(s.metaEm(p.i) === null ? [] : [{ rot: 'Meta', v: fmt.int(s.metaEm(p.i)), u: 'g', cor: 'graf-ref' }])], pontos: [{ p: 0, y: p.y, cor }] })),
+  }, largura));
+}
+
+/** Percentual de gordura: medido ou estimado pela cintura (RFM), guardado no dia (daily_logs). */
+function graficoGordura(j, largura) {
+  const todos = cache.daily_logs.filter((l) => num(l.body_fat_pct) !== null).map((l) => ({ data: l.date, y: num(l.body_fat_pct), cintura: num(l.waist_cm) })).sort((a, b) => a.data.localeCompare(b.data));
+  const pts = todos.filter((p) => p.data >= j.dias[0] && p.data <= j.hoje).map((p) => ({ ...p, x: R.diasEntre(j.dias[0], p.data) }));
+  const ult = todos[todos.length - 1];
+  const dif = pts.length > 1 ? pts[pts.length - 1].y - pts[0].y : null;
+  const topo = topoGrafico({ id: 'gordura', titulo: 'Gordura corporal', valor: ult ? fmt.d1(ult.y) : '—', unidade: '%', sub: ult ? `medida de ${diaMes(ult.data)}` : '',
+    chip: chipDif(dif, dif === null ? '' : `${fmt.d1(Math.abs(dif))} p.p.`, 'no período', 0.05) });
+  const corpo = pts.length > 1 ? graficoHTML({
+    id: 'gordura', x0: 0, x1: Math.max(1, j.n - 1), xl: rotulosTempo(j.dias), rotulo: 'Evolução do percentual de gordura corporal',
+    paineis: [{ h: 128, min: 1.5, camadas: [{ cor: 'graf-gordura', pts, larg: 2.4, passo: Infinity, area: true }] }],
+    leituras: pts.map((p) => ({ x: p.x, titulo: dataMedia(p.data), itens: [{ rot: 'Gordura', v: fmt.d1(p.y), u: '%', cor: 'graf-gordura' }, ...(p.cintura === null ? [] : [{ rot: 'Cintura', v: fmt.d1(p.cintura), u: 'cm' }])], pontos: [{ p: 0, y: p.y, cor: 'graf-gordura' }] })),
+  }, largura) : vazioGrafico(!todos.length ? 'Anote a cintura ou o percentual medido. Duas medidas já formam a curva.'
+    : pts.length ? 'Uma medida neste período. A segunda já forma a curva.' : 'Nenhuma medida neste período. Escolha um período maior.');
+  return cartaoGrafico('gordura', `${topo}${corpo}
+    <button type="button" class="btn-claro press graf-acao" data-acao="gordura-registrar">${ic(P.mais, 16, 2.4)}Registrar medida</button>`);
+}
+
+/** Do começo até o alvo: média de cada semana, ritmo ideal e a projeção no ritmo atual. */
+function graficoMeta(largura) {
+  const c = cfg();
   const lista = semanas();
-  const total = Math.max(0, R.diasEntre(c.inicio, hoje));
-  const comMedia = lista.filter((s) => s.media !== null);
-  const leg = {
-    ponto: (rot) => `<li><span class="leg-ponto" aria-hidden="true"></span>${rot}</li>`,
-    linha: (rot) => `<li><span class="leg-linha" aria-hidden="true"></span>${rot}</li>`,
-    trac: (rot) => `<li><span class="leg-trac" aria-hidden="true"></span>${rot}</li>`,
-    tracV: (rot) => `<li><span class="leg-trac-v" aria-hidden="true"></span>${rot}</li>`,
-  };
-
-  if (modo === 0) {
-    const pts = [];
-    const ma = [];
-    for (let i = 0; i <= total; i++) {
-      const iso = R.somarDias(c.inicio, i);
-      if (d.pesos[iso] !== undefined) pts.push([i, d.pesos[iso]]);
-      const m = R.mediaPeso7(d.pesos, iso);
-      if (m !== null) ma.push([i, m]);
-    }
-    if (pts.length < 2) return null;
-    const ideal = [[0, c.pesoInicial], [Math.max(total, 1), c.pesoInicial + c.ganhoIdeal * (Math.max(total, 1) / 7)]];
-    const ys = pts.map((p) => p[1]).concat(ideal.map((p) => p[1]));
-    const ult = pts[pts.length - 1];
-    const isoUlt = R.somarDias(c.inicio, ult[0]);
-    const xl = [0, 1, 2, 3].map((k) => Math.round((total * k) / 3)).filter((x, i, a) => a.indexOf(x) === i);
-    return {
-      x0: 0, x1: Math.max(total, 1), y0: Math.min(...ys) - 0.2, y1: Math.max(...ys) + 0.2,
-      principal: ma, area: ma, pontos: pts, r: 2.6, ideal, proj: null,
-      destaque: ult, balao: `${isoUlt === hoje ? 'Hoje' : diaMes(isoUlt)} · ${fmt.d1(ult[1])}`,
-      xl: xl.map((x) => [x, diaMes(R.somarDias(c.inicio, x))]),
-      legenda: leg.ponto('Pesagem') + leg.linha('Média 7 dias') + leg.trac('Ritmo ideal'),
-      rotulo: `Peso diário de ${diaMes(c.inicio)} a ${diaMes(hoje)}, com média de 7 dias e linha do ritmo ideal.`,
-    };
-  }
-
-  if (modo === 1) {
-    if (!comMedia.length) return null;
-    const pts = comMedia.map((s) => [s.n, s.media]);
-    const n1 = pts[0][0]; const n2 = pts[pts.length - 1][0];
-    const ideal = [[n1, c.pesoInicial + c.ganhoIdeal * n1], [n2, c.pesoInicial + c.ganhoIdeal * n2]];
-    const ys = pts.map((p) => p[1]).concat(ideal.map((p) => p[1]));
-    const ult = pts[pts.length - 1];
-    const x0 = n1 === n2 ? n1 - 0.5 : n1; const x1 = n1 === n2 ? n2 + 0.5 : n2;
-    const passo = Math.max(1, Math.ceil((n2 - n1 + 1) / 8));
-    const xl = [];
-    for (let n = n1; n <= n2; n += passo) xl.push([n, 'S' + n]);
-    return {
-      x0, x1, y0: Math.min(...ys) - 0.2, y1: Math.max(...ys) + 0.2,
-      principal: pts, area: pts, pontos: pts, r: 3.4, ideal, proj: null,
-      destaque: ult, balao: `S${ult[0]} · ${fmt.d2(ult[1])}`, xl,
-      legenda: leg.linha('Média semanal') + leg.trac(`Esperado +${fmt.d2(c.ganhoIdeal)}/sem`),
-      rotulo: `Média semanal de peso das semanas ${n1} a ${n2} contra o peso esperado.`,
-    };
-  }
-
-  // Até a meta: real, ritmo ideal até o alvo e projeção no ritmo atual.
   const fechadas = (lista.length > 1 ? lista.slice(0, -1) : lista).filter((s) => s.media !== null);
-  const real = [[0, c.pesoInicial]].concat(fechadas.map((s) => [s.n, s.media]));
   const ultSem = fechadas[fechadas.length - 1];
   const comRitmo = [...fechadas].reverse().find((s) => s.ritmo !== null);
   const proj = ultSem && comRitmo ? R.projecaoAlvo(c, ultSem.n, ultSem.media, comRitmo.ritmo) : null;
+  const topo = topoGrafico({ id: 'meta', titulo: `Até ${fmt.ate1(c.pesoAlvo)} kg`, valor: proj ? `≈ ${diaMes(proj.data)}` : '—', sub: proj ? `no ritmo atual, ${sinal(comRitmo.ritmo, fmt.d2)} kg por semana` : 'a projeção aparece com duas semanas de ritmo' });
+  if (!ultSem) return cartaoGrafico('meta', topo + vazioGrafico('A projeção começa depois da primeira semana de pesagens.'));
   const xIdeal = (c.pesoAlvo - c.pesoInicial) / c.ganhoIdeal;
-  const x1 = Math.ceil(Math.max(xIdeal, proj ? proj.x : 0, ultSem ? ultSem.n : 1)) + 0.5;
-  const ys = real.map((p) => p[1]).concat([c.pesoAlvo]);
-  const meses = [];
-  const ini = partesData(c.inicio);
-  for (let k = 0; k < 24; k++) {
-    const m = (ini.m - 1 + k) % 12; const a = ini.a + Math.floor((ini.m - 1 + k) / 12);
-    const iso = `${a}-${String(m + 1).padStart(2, '0')}-01`;
-    const x = k === 0 ? 0 : R.diasEntre(c.inicio, iso) / 7;
-    if (x > x1) break;
-    meses.push([x, MESES_CURTOS[m]]);
-  }
-  const salto = Math.max(1, Math.ceil(meses.length / 4));
-  return {
-    x0: 0, x1, y0: Math.min(...ys) - 0.4, y1: c.pesoAlvo + 0.4,
-    principal: real, area: real, pontos: real.slice(1), r: 2.6,
-    ideal: [[0, c.pesoInicial], [xIdeal, c.pesoAlvo]],
-    proj: proj ? [[ultSem.n, ultSem.media], [proj.x, c.pesoAlvo]] : null,
-    destaque: proj ? [proj.x, c.pesoAlvo] : real[real.length - 1],
-    balao: proj ? `${fmt.int(c.pesoAlvo)} kg ≈ ${diaMes(proj.data)}` : (ultSem ? `S${ultSem.n} · ${fmt.d2(ultSem.media)}` : 'Início'),
-    xl: meses.filter((_, i) => i % salto === 0),
-    legenda: leg.linha('Real') + (proj ? leg.tracV(`Projeção ${sinal(comRitmo.ritmo, fmt.d2)}/sem`) : '') + leg.trac('Ritmo ideal'),
-    rotulo: proj ? `Projeção até o alvo: no ritmo atual de ${fmt.d2(comRitmo.ritmo)} kg por semana, ${fmt.int(c.pesoAlvo)} kg por volta de ${diaMes(proj.data)}.`
-      : 'Peso médio por semana até agora, com a linha do ritmo ideal até o alvo.',
-  };
+  const ideal = (x) => c.pesoInicial + c.ganhoIdeal * x;
+  const x1 = Math.max(xIdeal > 0 ? xIdeal : 0, proj ? proj.x : 0, ultSem.n) + 0.5;
+  const real = [{ x: 0, y: c.pesoInicial }, ...fechadas.map((s) => ({ x: s.n, y: s.media }))];
+  const linhaProj = proj ? [{ x: ultSem.n, y: ultSem.media }, { x: proj.x, y: c.pesoAlvo }] : [];
+  const noDia = (x) => diaMes(R.somarDias(c.inicio, Math.round(x * 7)));
+  const futuras = [];
+  if (proj) for (let x = ultSem.n + 1; x < proj.x + 0.5; x++) futuras.push(Math.min(x, proj.x));
+  const itemIdeal = (x) => (x <= xIdeal ? [{ rot: 'Ideal', v: fmt.d1(ideal(x)), u: 'kg', cor: 'graf-ref' }] : []);
+  return cartaoGrafico('meta', topo + graficoHTML({
+    id: 'meta', x0: 0, x1, xl: [0, 1, 2, 3].map((k) => (x1 * k) / 3).map((x) => [x, noDia(x)]), rotulo: 'Média semanal do peso e projeção até a meta',
+    paineis: [{ h: 150, camadas: [
+      ...(xIdeal > 0 ? [{ cor: 'graf-ref', pts: [{ x: 0, y: c.pesoInicial }, { x: xIdeal, y: c.pesoAlvo }], trac: '3 5', larg: 1.6, passo: Infinity }] : []),
+      ...(proj ? [{ cor: 'graf-peso', pts: linhaProj, trac: '6 6', larg: 2, passo: Infinity, op: 0.6 }] : []),
+      { cor: 'graf-peso', pts: real, larg: 2.4, passo: Infinity }] }],
+    leituras: [
+      ...real.map((p) => ({ x: p.x, titulo: p.x ? `Semana ${p.x} · ${noDia(p.x)}` : `Início · ${noDia(0)}`, itens: [{ rot: 'Média', v: fmt.d2(p.y), u: 'kg', cor: 'graf-peso' }, ...itemIdeal(p.x)], pontos: [{ p: 0, y: p.y, cor: 'graf-peso' }] })),
+      ...futuras.map((x) => { const y = ultSem.media + ((c.pesoAlvo - ultSem.media) * (x - ultSem.n)) / (proj.x - ultSem.n); return { x, titulo: `${noDia(x)} · projeção`, itens: [{ rot: 'Projeção', v: fmt.d1(y), u: 'kg', cor: 'graf-peso' }, ...itemIdeal(x)], pontos: [{ p: 0, y, cor: 'graf-peso' }] }; })],
+  }, largura) + `<ul class="legenda" aria-label="Legenda">${leg('leg-linha', 'graf-peso', 'Média semanal')}${proj ? leg('leg-trac', 'graf-peso', 'Projeção') : ''}${leg('leg-trac', 'graf-ref', 'Ritmo ideal')}</ul>`);
 }
 
-function graficoHTML(modo, largura) {
-  const g = dadosGrafico(modo);
-  if (!g) return '<div class="vazio-grafico">Registre o peso por alguns dias para ver o gráfico.</div>';
-  const W = Math.max(200, largura - 36);
-  const H = 180;
-  const s = escalaGrafico(W, H, g.x0, g.x1, g.y0, g.y1);
-  const grade = gradeY(g.y0, g.y1);
-  const hx = s.x(g.destaque[0]); const hy = s.y(g.destaque[1]);
-  const balaoX = Math.max(60, Math.min(36 + hx, largura - 44));
-  const balaoY = hy < 44 ? hy + 12 : hy - 36;
-  return `<div class="grafico">
-      ${grade.v.map((v) => `<span class="eixo-y num" style="top:${(s.y(v) - 8).toFixed(1)}px">${nf(grade.casas, grade.casas).format(v)}</span>`).join('')}
-      <svg role="img" aria-label="${esc(g.rotulo)}" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}">
-        <defs><linearGradient id="evoArea" x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0" style="stop-color:var(--violeta)" stop-opacity="0.22"/><stop offset="1" style="stop-color:var(--violeta)" stop-opacity="0"/></linearGradient></defs>
-        <path d="${grade.v.map((v) => `M0 ${s.y(v).toFixed(1)} H${W}`).join(' ')}" fill="none" style="stroke:var(--grade)" stroke-width="1"/>
-        <path d="${area(g.area, s)}" fill="url(#evoArea)" stroke="none"/>
-        <path d="${caminho(g.ideal, s)}" fill="none" style="stroke:var(--texto)" stroke-opacity="0.38" stroke-width="1.6" stroke-dasharray="4 4" stroke-linecap="round"/>
-        ${g.proj ? `<path d="${caminho(g.proj, s)}" fill="none" style="stroke:var(--violeta)" stroke-width="2.2" stroke-dasharray="5 5" stroke-linecap="round"/>` : ''}
-        <path d="${bolinhas(g.pontos, s, g.r)}" style="fill:var(--violeta-ponto)" stroke="none"/>
-        <path d="${caminho(g.principal, s)}" fill="none" style="stroke:var(--violeta)" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
-        <circle cx="${hx.toFixed(1)}" cy="${hy.toFixed(1)}" r="6" style="fill:var(--violeta);stroke:var(--cartao)" stroke-width="3"/>
-      </svg>
-      <span class="balao num" style="left:${balaoX.toFixed(1)}px;top:${balaoY.toFixed(1)}px">${g.balao}</span>
-      ${g.xl.map(([x, rot]) => `<span class="eixo-x num" style="left:${Math.max(18, Math.min(36 + s.x(x), largura - 18)).toFixed(1)}px">${rot}</span>`).join('')}
-    </div>
-    <ul class="legenda" aria-label="Legenda">${g.legenda}</ul>`;
-}
-
-function sparkHTML(valores, cls) {
-  const pts = valores.length === 1
-    ? [[32, 12]]
-    : (() => {
-      const mn = Math.min(...valores); const mx = Math.max(...valores); const r = (mx - mn) || 1;
-      return valores.map((v, i) => [2 + (i / (valores.length - 1)) * 60, 20 - ((v - mn) / r) * 16]);
-    })();
-  const ult = pts[pts.length - 1];
-  return `<svg width="64" height="24" viewBox="0 0 64 24" aria-hidden="true" class="${cls}">
-    <path d="${pts.map((q, i) => (i ? 'L' : 'M') + q[0].toFixed(1) + ' ' + q[1].toFixed(1)).join(' ')}" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
-    <circle cx="${ult[0].toFixed(1)}" cy="${ult[1].toFixed(1)}" r="2.8" stroke="none"/></svg>`;
-}
-
-function renderEvolucao() {
-  const el = $('#evolucao');
-  if (!cache.settings) { el.innerHTML = carregandoHTML(); return; }
+/** Superávit médio de cada semana (Semanal AC), com a faixa do plano. */
+function graficoSuperavit(largura) {
   const c = cfg();
-  const d = derivados();
-  const hoje = R.hojeSP();
-  const lista = semanas();
-  const total = Math.max(0, R.diasEntre(c.inicio, hoje));
-  const m7 = R.mediaPeso7(d.pesos, hoje);
-  const ganho = m7 === null ? null : m7 - c.pesoInicial;
-
-  // A semana em andamento ainda está incompleta: os números usam a última semana fechada.
-  const fechadas = lista.length > 1 ? lista.slice(0, -1) : lista;
-  const comRitmo = [...fechadas].reverse().find((s) => s.ritmo !== null);
-  const comMedia = [...fechadas].reverse().find((s) => s.media !== null);
-  const proj = comRitmo && comMedia ? R.projecaoAlvo(c, comMedia.n, comMedia.media, comRitmo.ritmo) : null;
-  const rotSt = comRitmo && comRitmo.status ? ({
-    no_ritmo: ['no ritmo', 'ok'], abaixo: ['abaixo do ritmo', 'alerta'], rapido: ['rápido demais', 'alerta'], adaptacao: ['adaptação', ''],
-  })[comRitmo.status.codigo] : ['', ''];
-
-  // Superávit médio por semana (Semanal AC)
-  const comSaldo = lista.filter((s) => s.saldoMedio !== null).slice(-8);
-  const maxV = Math.max(450, ...comSaldo.map((s) => s.saldoMedio * 1.1));
-  const altura = (v) => Math.max(4, (Math.max(0, v) / maxV) * 140);
-  const faixaTopo = 162 - (c.saldoMax / maxV) * 140;
-  const faixaAlt = ((c.saldoMax - c.saldoMin) / maxV) * 140;
-  const barras = comSaldo.map((s) => {
-    const v = s.saldoMedio;
-    const dentro = v >= c.saldoMin && v <= c.saldoMax;
-    return `<div class="barra-sem"><b class="num">${sinal(v)}</b><span class="${dentro ? 'na-faixa' : ''}" style="height:${altura(v).toFixed(1)}px"></span></div>`;
-  }).join('');
+  const comSaldo = semanas().filter((s) => s.saldoMedio !== null).slice(-8);
+  const titulo = '<div class="graf-topo"><div class="col2"><h2 id="g-semanal-h" class="h2-16">Superávit médio por semana</h2><p class="p13">Ingeridas − gastas, em kcal/dia</p></div></div>';
+  if (!comSaldo.length) return cartaoGrafico('semanal', `${titulo}<p class="texto-14">O superávit aparece quando houver refeições e gasto registrados no mesmo dia.</p>`);
   const abaixo = comSaldo.filter((s) => s.saldoMedio < c.saldoMin).map((s) => s.n);
   const acima = comSaldo.filter((s) => s.saldoMedio > c.saldoMax).map((s) => s.n);
   const juntar = (ns) => (ns.length === 1 ? `Semana ${ns[0]}` : `Semanas ${ns.slice(0, -1).join(', ')} e ${ns[ns.length - 1]}`);
@@ -4137,67 +4676,155 @@ function renderEvolucao() {
     const dif = num(ult.kcal) - num(pen.kcal);
     if (dif) nota += ` → meta ${dif > 0 ? 'subiu' : 'desceu'} ${fmt.int(Math.abs(dif))} kcal, para ${fmt.int(num(ult.kcal))}, na semana ${R.semana(ult.effective_from, c.inicio)}`;
   }
-  nota += '.';
+  return cartaoGrafico('semanal', titulo + graficoHTML({
+    id: 'semanal', x0: -0.5, x1: comSaldo.length - 0.5, xl: comSaldo.map((s, i) => [i, `S${s.n}`]), rotulo: 'Superávit médio por semana',
+    paineis: [{ h: 150, zero: true, incluir: [0, Math.max(...comSaldo.map((s) => s.saldoMedio)) * 1.18], camadas: [{ tipo: 'faixa', de: c.saldoMin, ate: c.saldoMax },
+      { tipo: 'barras', pts: comSaldo.map((s, x) => ({ x, y: s.saldoMedio })), cor: 'graf-superavit', corNeg: 'graf-deficit', rotulos: true }] }],
+    leituras: comSaldo.map((s, x) => ({ x, titulo: `Semana ${s.n}`, itens: [{ rot: s.saldoMedio < 0 ? 'Déficit' : 'Superávit', v: sinal(s.saldoMedio), u: 'kcal/dia', cor: s.saldoMedio < 0 ? 'graf-deficit' : 'graf-superavit' }, ...(s.media === null ? [] : [{ rot: 'Peso médio', v: fmt.d2(s.media), u: 'kg', cor: 'graf-peso' }])], pontos: [] })),
+  }, largura) + `<ul class="legenda" aria-label="Legenda">${leg('leg-bloco', 'graf-faixa', `Faixa do plano, +${fmt.int(c.saldoMin)} a +${fmt.int(c.saldoMax)}`)}</ul><p class="nota-caixa">${nota}.</p>`);
+}
 
-  // Medidas: sparklines das semanas com check-in
+const SPARK_W = 92;
+const sparkX = (i, n) => (n === 1 ? SPARK_W / 2 : 2 + (i / (n - 1)) * (SPARK_W - 4));
+function sparkHTML(vals, cls) {
+  const mn = Math.min(...vals); const r = (Math.max(...vals) - mn) || 1;
+  const pts = vals.length === 1 ? `M8 14H${SPARK_W - 8}` : vals.map((v, i) => `${i ? 'L' : 'M'}${sparkX(i, vals.length).toFixed(1)} ${(23 - ((v - mn) / r) * 18).toFixed(1)}`).join('');
+  return `<span class="spark"><svg width="${SPARK_W}" height="28" viewBox="0 0 ${SPARK_W} 28" aria-hidden="true" class="${cls}"><path d="${pts}" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg><span class="graf-cursor"></span></span>`;
+}
+
+function medidasEvolucaoHTML() {
+  const c = cfg();
+  const d = derivados();
   const semanasCk = [...d.checkins.keys()].sort((a, b) => a - b);
+  const cab = `<div class="col2 pb6"><h2 id="med-evo-h" class="h2-16">Medidas</h2>
+      <p class="p13">${semanasCk.length ? `Semana ${semanasCk[semanasCk.length - 1]} · variação desde a semana ${semanasCk[0]}` : 'Check-in semanal'}</p></div>`;
+  if (!semanasCk.length) return `<section class="cartao cartao-6" aria-labelledby="med-evo-h">${cab}<p class="texto-14">As medidas aparecem aqui depois do primeiro check-in semanal.</p></section>`;
   const linha = (nome, chave, cls, gord) => {
-    const vals = semanasCk.map((w) => d.medidas[w][chave]).filter((v) => v !== null);
+    const sem = semanasCk.filter((w) => d.medidas[w][chave] !== null);
+    const vals = sem.map((w) => d.medidas[w][chave]);
     if (!vals.length) return '';
-    return `<div class="linha-spark${gord ? ' gord' : ''}"><span class="nome">${nome}</span>${sparkHTML(vals, cls)}
+    graficos.set('spark-' + chave, { vals, sem, casas: 'd1' });
+    return `<div class="linha-spark${gord ? ' gord' : ''}" data-spark="spark-${chave}"><span class="nome">${nome}</span>${sparkHTML(vals, cls)}
       <span class="v num">${fmt.d1(vals[vals.length - 1])}</span><span class="d num">${sinal(vals[vals.length - 1] - vals[0], fmt.d1, 0.04)}</span></div>`;
   };
   const musculo = [['Braço', 'braco'], ['Ombros', 'ombros'], ['Peitoral', 'peitoral'], ['Coxa', 'coxa'], ['Glúteos', 'gluteos'], ['Panturrilha', 'panturrilha']]
     .map(([n, k]) => linha(n, k, 'spark-musculo', false)).join('');
   const gordura = linha('Abdômen (cm)', 'abdomen', 'spark-gord', true) + linha('Dobra (mm)', 'dobra', 'spark-gord', true);
-  const ultCk = [...lista].reverse().find((s) => s.leitura);
-  const leitura = ultCk ? ({
-    qualidade: ['ok', P.check], dobra_subindo: ['alerta', P.atencao], estavel: ['neutro', P.info],
-  })[ultCk.leitura.codigo] : null;
-  const medidasHTML = semanasCk.length ? `
+  const ultCk = [...semanas()].reverse().find((s) => s.leitura);
+  const leitura = ultCk ? ({ qualidade: ['ok', P.check], dobra_subindo: ['alerta', P.atencao], estavel: ['neutro', P.info] })[ultCk.leitura.codigo] : null;
+  return `<section class="cartao cartao-6" aria-labelledby="med-evo-h">${cab}
       <div class="subtitulo-medidas"><h3>Músculo · cm</h3><span>${semanasCk.length} ${semanasCk.length === 1 ? 'semana' : 'semanas'} · atual · Δ</span></div>
       <div>${musculo}</div>
       <div class="subtitulo-medidas gord"><h3>Gordura</h3><span>limite da dobra: +${fmt.d1(c.limiteDobra)} mm/sem</span></div>
       <div>${gordura}</div>
-      ${leitura ? `<div class="leitura-caixa ${leitura[0]}">${ic(leitura[1], 18, 2.4)}<p>${esc(ultCk.leitura.texto)}.</p></div>` : ''}`
-    : '<p class="texto-14">As medidas aparecem aqui depois do primeiro check-in semanal.</p>';
+      ${leitura ? `<div class="leitura-caixa ${leitura[0]}">${ic(leitura[1], 18, 2.4)}<p>${esc(ultCk.leitura.texto)}.</p></div>` : ''}</section>`;
+}
 
-  const largura = Math.min(480, el.clientWidth || window.innerWidth) - 76;
+const larguraGrafico = () => Math.min(480, $('#evolucao').clientWidth || window.innerWidth) - 76;
+
+function graficosPeriodoHTML() {
+  const j = janelaEvolucao();
+  const L = larguraGrafico();
+  return `<h2 class="titulo-grupo">Peso</h2>${graficoPeso(j, L)}${graficoPesoSaldo(j, L)}
+    <h2 class="titulo-grupo">Alimentação${diaAberto(j.hoje) ? ' · até ontem' : ''}</h2>${graficoCalorias(j, L)}${MACROS.map((m) => graficoMacro(j, m, L)).join('')}
+    <h2 class="titulo-grupo">Composição corporal</h2>${graficoGordura(j, L)}`;
+}
+
+function renderEvolucao() {
+  const el = $('#evolucao');
+  if (!cache.settings) { el.innerHTML = carregandoHTML(); return; }
+  const c = cfg();
+  const hoje = R.hojeSP();
+  const lista = semanas();
+  const total = Math.max(0, R.diasEntre(c.inicio, hoje));
+  // A semana em andamento ainda está incompleta: os números usam a última semana fechada.
+  const fechadas = lista.length > 1 ? lista.slice(0, -1) : lista;
+  const comRitmo = [...fechadas].reverse().find((s) => s.ritmo !== null);
+  const comMedia = [...fechadas].reverse().find((s) => s.media !== null);
+  const rotSt = comRitmo && comRitmo.status ? ({
+    no_ritmo: ['no ritmo', 'ok'], abaixo: ['abaixo do ritmo', 'alerta'], rapido: ['rápido demais', 'alerta'], adaptacao: ['adaptação', ''],
+  })[comRitmo.status.codigo] : ['', ''];
+  graficos.clear();
   el.innerHTML = `
     <header class="cabecalho"><p class="sobretitulo num">${diaMes(c.inicio)} – ${diaMes(hoje)} · ${total + 1} ${total ? 'dias' : 'dia'}</p>
       <h1 class="titulo">Evolução</h1></header>
-    <section class="cartao" aria-labelledby="peso-h">
-      <div class="evo-topo">
-        <div class="col2"><h2 id="peso-h">Peso · média 7 dias</h2>
-          <p class="evo-valor num"><span class="n">${m7 === null ? '—' : fmt.d2(m7)}</span><span class="u">kg</span></p></div>
-        <div class="evo-dir">${ganho === null ? '' : `<span class="chip chip-26 chip-icone num c-violeta">${ic(ganho >= 0 ? P.cima : P.baixo, 14, 2.6)}${fmt.d2(Math.abs(ganho))} kg</span>`}
-          <span class="cc-hint">desde ${diaMes(c.inicio)}</span></div>
-      </div>
-      ${segmentadoHTML({ acao: 'evo-modo', opcoes: ['Diário', 'Semanal', 'Até a meta'], sel: estado.evoModo, rotulo: 'Período do gráfico' })}
-      <div id="evo-grafico">${graficoHTML(estado.evoModo, largura)}</div>
-    </section>
-    <div class="blocos-3">
-      <div class="bloco-p"><span class="rotulo-12">Ritmo 2 sem.</span><span class="v num">${comRitmo ? sinal(comRitmo.ritmo, fmt.d2) : '—'}</span>
-        <span class="s ${rotSt[1]}">kg/sem${rotSt[0] ? ' · ' + rotSt[0] : ''}</span></div>
-      <div class="bloco-p"><span class="rotulo-12">Vs. esperado</span><span class="v num">${comMedia ? sinal(comMedia.media - comMedia.esperado, fmt.d2) : '—'}</span>
-        <span class="s">kg${comMedia ? ' · semana ' + comMedia.n : ''}</span></div>
-      <div class="bloco-p"><span class="rotulo-12">${fmt.int(c.pesoAlvo)} kg em</span><span class="v num">${proj ? '≈ ' + diaMes(proj.data) : '—'}</span>
-        <span class="s">${proj ? 'neste ritmo' : 'sem ritmo ainda'}</span></div>
+    <div class="evo-periodo">
+      <div class="evo-seg">${segmentadoHTML({ acao: 'evo-periodo', opcoes: PERIODOS_NOMES, sel: estado.evoPeriodo, rotulo: 'Período dos gráficos' })}</div>
+      <div id="evo-graficos" class="evo-lista">${graficosPeriodoHTML()}</div>
     </div>
-    <section class="cartao cartao-12" aria-labelledby="kcal-h">
-      <div class="col2"><h2 id="kcal-h" class="h2-16">Superávit médio por semana</h2><p class="p13">Ingeridas − gastas, em kcal/dia</p></div>
-      ${comSaldo.length ? `<div class="barras" role="img" aria-label="Superávit médio: ${comSaldo.map((s) => `semana ${s.n} ${sinal(s.saldoMedio)}`).join(', ')} kcal por dia. Faixa ideal de +${c.saldoMin} a +${c.saldoMax}.">
-        <div class="barras-faixa" style="top:${faixaTopo.toFixed(1)}px;height:${faixaAlt.toFixed(1)}px"></div>
-        <span class="barras-faixa-rotulo" style="top:${(faixaTopo + faixaAlt / 2 - 7).toFixed(1)}px">faixa +${fmt.int(c.saldoMin)} a +${fmt.int(c.saldoMax)}</span>
-        <div class="barras-col">${barras}</div></div>
-      <div class="barras-x num">${comSaldo.map((s) => `<span>S${s.n}</span>`).join('')}</div>
-      <p class="nota-caixa">${nota}</p>` : '<p class="texto-14">O superávit aparece quando houver refeições e gasto registrados no mesmo dia.</p>'}
-    </section>
-    <section class="cartao cartao-6" aria-labelledby="med-evo-h">
-      <div class="col2 pb6"><h2 id="med-evo-h" class="h2-16">Medidas</h2>
-        <p class="p13">${semanasCk.length ? `Semana ${semanasCk[semanasCk.length - 1]} · variação desde a semana ${semanasCk[0]}` : 'Check-in semanal'}</p></div>
-      ${medidasHTML}
-    </section>`;
+    <h2 class="titulo-grupo">Desde o início</h2>
+    <div class="blocos-2">
+      <div class="bloco-p"><span class="rotulo-12">Ritmo em 2 semanas</span><span class="v num">${comRitmo ? sinal(comRitmo.ritmo, fmt.d2) : '—'}<small> kg/sem</small></span>
+        <span class="s ${rotSt[1]}">${rotSt[0] || 'sem ritmo ainda'}</span></div>
+      <div class="bloco-p"><span class="rotulo-12">Em relação ao esperado</span><span class="v num">${comMedia ? sinal(comMedia.media - comMedia.esperado, fmt.d2) : '—'}<small> kg</small></span>
+        <span class="s">${comMedia ? 'semana ' + comMedia.n : 'sem médias ainda'}</span></div>
+    </div>
+    ${graficoMeta(larguraGrafico())}
+    ${graficoSuperavit(larguraGrafico())}
+    ${medidasEvolucaoHTML()}`;
+}
+
+/** Troca o período sem refazer a tela: o seletor desliza e as curvas novas aparecem. */
+function mudarPeriodo(i, seg) {
+  if (i === estado.evoPeriodo) return;
+  estado.evoPeriodo = i;
+  moverSegmentado(seg, i);
+  vibrar(5);
+  const alvo = $('#evo-graficos');
+  alvo.innerHTML = graficosPeriodoHTML();
+  $$('.graf-painel svg', alvo).forEach((s) => s.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 220, easing: 'cubic-bezier(0.23, 1, 0.32, 1)' }));
+}
+
+/** Registrar o percentual de gordura: medido, ou estimado pela cintura (RFM). */
+function registrarGordura() {
+  const hoje = R.hojeSP();
+  const s = cache.settings;
+  const ult = cache.daily_logs.filter((l) => num(l.waist_cm) !== null).sort((a, b) => b.date.localeCompare(a.date))[0];
+  abrirEditor({
+    titulo: 'Gordura corporal',
+    sub: 'Anote o percentual medido ou só a cintura, logo acima do osso do quadril: o app estima o resto (fórmula RFM, para adultos).',
+    campos: [
+      { k: 'dia', rotulo: 'Data', tipo: 'date', valor: hoje },
+      { k: 'pct', rotulo: 'Percentual medido', dica: 'opcional', tipo: 'decimal', valor: '', sufixo: '%' },
+      { k: 'cintura', rotulo: 'Cintura', dica: ult ? `última: ${fmt.d1(num(ult.waist_cm))} cm` : '', tipo: 'decimal', valor: '', sufixo: 'cm' },
+      { k: 'altura', rotulo: 'Altura', tipo: 'decimal', valor: num(s.height_cm) === null ? '' : paraCampo(num(s.height_cm), 1), sufixo: 'cm' },
+      { k: 'sexo', rotulo: 'Sexo na fórmula', tipo: 'opcoes', valor: s.sex || '', opcoes: [['M', 'Masc.'], ['F', 'Fem.']] },
+    ],
+    salvar: (v) => {
+      const pct = num(v.pct); const cintura = num(v.cintura); const altura = num(v.altura);
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(v.dia) || v.dia > hoje) return 'Escolha uma data até hoje.';
+      if (pct === null && cintura === null) return 'Anote o percentual ou a cintura.';
+      if (pct !== null && (pct < 2 || pct > 70)) return 'Confira o percentual: ele fica entre 2 e 70%.';
+      if (cintura !== null && (cintura < 35 || cintura > 250)) return 'Confira a cintura, em centímetros.';
+      const valor = pct !== null ? pct : R.gorduraRFM(altura, cintura, v.sexo);
+      if (valor === null) return 'Para estimar pela cintura, preencha também a altura e o sexo.';
+      const perfil = {};
+      if (altura !== null && altura >= 100 && altura <= 250 && altura !== num(s.height_cm)) perfil.height_cm = altura;
+      if (v.sexo && v.sexo !== s.sex) perfil.sex = v.sexo;
+      if (Object.keys(perfil).length) salvarSettings(perfil);
+      salvarDia(v.dia, { body_fat_pct: arred(valor, 1), ...(cintura === null ? {} : { waist_cm: cintura }) });
+      aviso(`${fmt.d1(valor)}% de gordura em ${diaMes(v.dia)}${pct === null ? ' · estimativa' : ''}`);
+      return null;
+    },
+  });
+}
+
+/** Estimativas que versões anteriores guardavam só no aparelho: passam para a conta, uma vez. */
+function migrarRFM() {
+  if (!usuario || !cache.settings) return;
+  const chave = 'rumo.rfm.' + usuario.id;
+  const antigo = store.ler(chave, null);
+  if (!antigo) return;
+  Object.entries(antigo.medidas || {}).forEach(([dia, m]) => {
+    const log = logDo(dia);
+    if (num(m.valor) === null || (log && num(log.body_fat_pct) !== null)) return;
+    salvarDia(dia, { body_fat_pct: arred(num(m.valor), 1), waist_cm: num(m.cintura) });
+  });
+  const perfil = {};
+  if (num(cache.settings.height_cm) === null && num(antigo.altura) !== null) perfil.height_cm = num(antigo.altura);
+  if (!cache.settings.sex && antigo.sexo) perfil.sex = antigo.sexo;
+  if (Object.keys(perfil).length) salvarSettings(perfil);
+  store.apagar(chave);
 }
 
 /* ---------- 4l. Ajustes ---------- */
@@ -4234,13 +4861,14 @@ function renderAjustes() {
   if (API_URL && ultG && Date.now() - new Date(ultG).getTime() < 26 * 3600000) chipG = '<span class="chip chip-26 c-ok"><span class="ponto ok" aria-hidden="true"></span>Conectado</span>';
   else if (API_URL && ultG) chipG = '<span class="chip chip-26 c-alerta">Sem sincronizar</span>';
   else if (API_URL) chipG = '<span class="chip chip-26 c-neutro">Aguardando</span>';
-  const pushAtivo = store.ler(CHAVES.push, false) && typeof Notification !== 'undefined' && Notification.permission === 'granted';
+  const pushAtivo = pushLigado();
+  const pushNegado = typeof Notification !== 'undefined' && Notification.permission === 'denied';
   const diaCk = DIAS_PLURAL[1];
 
   el.innerHTML = `
     <header class="cabecalho"><p class="sobretitulo">${esc(s.display_name || 'Você')} · ${plano ? `plano ${esc(plano.name)} até ${dataCurta(plano.ends_on)}` : 'nenhum plano em andamento'}</p>
       <h1 class="titulo">Ajustes</h1></header>
-    <p class="nota-grupo">Objetivo, metas, refeições e alimentos ficam no plano: toque no plano no topo do Hoje.</p>
+    <p class="nota-grupo">Objetivo, metas e refeições ficam na aba Plano.</p>
 
     <h2 class="titulo-grupo">Calorias gastas</h2>
     <div class="grupo">
@@ -4253,11 +4881,12 @@ function renderAjustes() {
 
     <h2 class="titulo-grupo">Lembretes</h2>
     <div class="grupo">
-      ${linhaChave({ id: 'lemb-peso', titulo: 'Pesagem diária', sub: `todo dia às ${s.weigh_reminder_time}, em jejum`, ligado: s.remind_weigh, muda: 'lembrete', dados: 'data-k="remind_weigh"' })}
+      ${linhaChave({ id: 'lemb-peso', titulo: 'Pesagem diária', sub: `todo dia às ${s.weigh_reminder_time}, se ainda não pesou`, ligado: s.remind_weigh, muda: 'lembrete', dados: 'data-k="remind_weigh"' })}
       ${linhaChave({ id: 'lemb-ck', titulo: 'Check-in semanal', sub: `${diaCk}, junto com a pesagem`, ligado: s.remind_checkin, muda: 'lembrete', dados: 'data-k="remind_checkin"' })}
-      ${linhaChave({ id: 'lemb-resumo', titulo: 'Resumo do fim do dia', sub: `${s.summary_time} · calorias, macros e progresso`, ligado: s.remind_summary, muda: 'lembrete', dados: 'data-k="remind_summary"' })}
-      ${linhaAjuste({ acao: 'editar', dados: 'data-ed="horarios"', titulo: 'Horários', valor: `${s.weigh_reminder_time} · ${s.summary_time}` })}
-      ${linhaAjuste({ acao: 'ativar-push', titulo: 'Notificações neste aparelho', sub: 'no iPhone, só com o BodyEvo na Tela de Início', valor: pushAtivo ? 'Ativas' : 'Ativar' })}
+      ${linhaChave({ id: 'lemb-refs', titulo: 'Refeições do plano', sub: 'no horário de cada uma, com o que está previsto', ligado: s.remind_meals !== false, muda: 'lembrete', dados: 'data-k="remind_meals"' })}
+      ${linhaChave({ id: 'lemb-resumo', titulo: 'Calorias do dia', sub: `todo dia às ${s.summary_time}, se o dia não foi fechado`, ligado: s.remind_summary, muda: 'lembrete', dados: 'data-k="remind_summary"' })}
+      ${linhaAjuste({ acao: 'editar', dados: 'data-ed="horarios"', titulo: 'Horários de peso e calorias', valor: `${s.weigh_reminder_time} · ${s.summary_time}` })}
+      ${linhaAjuste({ acao: pushAtivo ? 'push-opcoes' : 'ativar-push', titulo: 'Notificações neste aparelho', sub: pushAtivo ? 'toque para testar ou desligar' : pushNegado ? 'libere em Ajustes do iPhone › Notificações' : 'no iPhone, só com o BodyEvo na Tela de Início', valor: pushAtivo ? 'Ativas' : pushNegado ? 'Bloqueadas' : 'Ativar' })}
     </div>
 
     <h2 class="titulo-grupo">Dados</h2>
@@ -4284,9 +4913,13 @@ function abrirEditor(cfgEditor) {
   estado.editor = cfgEditor;
   $('#editor-h').textContent = cfgEditor.titulo;
   const campos = (cfgEditor.campos || []).map((f) => {
+    if (f.tipo === 'opcoes') {
+      return `<div class="linha-campo" role="radiogroup" aria-label="${f.rotulo}"><div class="col2"><span class="lc-rotulo">${f.rotulo}</span></div>
+        <div class="ed-opcoes">${f.opcoes.map(([v, t]) => `<label><input type="radio" name="${f.k}" value="${v}"${f.valor === v ? ' checked' : ''}><span>${t}</span></label>`).join('')}</div></div>`;
+    }
     const tipo = f.tipo === 'date' || f.tipo === 'time' || f.tipo === 'text' ? f.tipo : 'text';
     const modo = f.tipo === 'decimal' ? 'inputmode="decimal"' : f.tipo === 'int' ? 'inputmode="numeric"' : '';
-    const largo = f.tipo === 'text' ? ' largo' : (f.tipo === 'date' || f.tipo === 'time' ? ' medio' : '');
+    const largo = f.tipo === 'text' ? ' largo' : (f.tipo === 'date' ? ' medio data' : f.tipo === 'time' ? ' medio' : '');
     return `<div class="linha-campo"><div class="col2"><label for="ed-${f.k}">${f.rotulo}</label>${f.dica ? `<span class="li-sub">${f.dica}</span>` : ''}</div>
       <div class="campo${largo}"><input id="ed-${f.k}" name="${f.k}" class="num" type="${tipo}" ${modo} autocomplete="off" enterkeyhint="done"
         value="${esc(f.valor == null ? '' : f.valor)}" ${f.tipo === 'decimal' || f.tipo === 'int' ? 'data-seleciona' : ''}>${f.sufixo ? `<span class="unidade">${f.sufixo}</span>` : ''}</div></div>`;
@@ -4302,7 +4935,10 @@ function abrirEditor(cfgEditor) {
 
 function valoresEditor() {
   const v = {};
-  $$('#editor-corpo input[name]').forEach((i) => { v[i.name] = i.value.trim(); });
+  $$('#editor-corpo input[name]').forEach((i) => {
+    if (i.type !== 'radio') v[i.name] = i.value.trim();
+    else if (i.checked || !(i.name in v)) v[i.name] = i.checked ? i.value : '';
+  });
   return v;
 }
 
@@ -4386,7 +5022,7 @@ const EDITORES = {
     titulo: 'Horários',
     campos: [
       { k: 'weigh_reminder_time', rotulo: 'Lembrete de pesagem', tipo: 'time', valor: cache.settings.weigh_reminder_time },
-      { k: 'summary_time', rotulo: 'Resumo do dia', tipo: 'time', valor: cache.settings.summary_time, dica: 'horário da notificação' },
+      { k: 'summary_time', rotulo: 'Registro das calorias', tipo: 'time', valor: cache.settings.summary_time },
     ],
     salvar: (v) => {
       if (!/^\d{2}:\d{2}/.test(v.weigh_reminder_time) || !/^\d{2}:\d{2}/.test(v.summary_time)) return 'Escolha os horários.';
@@ -4469,36 +5105,108 @@ function b64urlParaBytes(b64) {
   return Uint8Array.from(bin, (c) => c.charCodeAt(0));
 }
 
+const pushSuportado = () => !MODO_LOCAL && 'serviceWorker' in navigator && 'PushManager' in window && typeof Notification !== 'undefined';
+const pushLigado = () => pushSuportado() && !!store.ler(CHAVES.push, false) && Notification.permission === 'granted';
+
+/** Inscrição deste aparelho. Uma feita com outra chave VAPID não recebe mais nada: refaz. */
+async function inscricaoPush({ criar }) {
+  const reg = await navigator.serviceWorker.ready;
+  let sub = await reg.pushManager.getSubscription();
+  const chave = b64urlParaBytes(VAPID_PUBLICA);
+  const usada = sub && sub.options && sub.options.applicationServerKey;
+  if (usada && String(new Uint8Array(usada)) !== String(chave)) {
+    await apagarPush(sub.endpoint).catch(() => {});
+    await sub.unsubscribe();
+    sub = null;
+  }
+  if (!sub && criar) sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: chave });
+  return sub;
+}
+
 /* O iOS só entrega push para PWA na Tela de Início (16.4+), e a permissão precisa vir de um toque. */
 async function ativarNotificacoes() {
   if (MODO_LOCAL) { aviso('As notificações precisam do Supabase configurado.'); return false; }
-  if (!('serviceWorker' in navigator) || !('PushManager' in window) || typeof Notification === 'undefined') {
+  if (!pushSuportado()) {
     aviso('No iPhone, as notificações só funcionam com o BodyEvo na Tela de Início (Compartilhar › Adicionar à Tela de Início).', { duracao: 7000 });
     return false;
   }
   try {
     const perm = await Notification.requestPermission();
     if (perm !== 'granted') { aviso('Notificações bloqueadas. Libere em Ajustes do iPhone › Notificações › BodyEvo.', { duracao: 6000 }); return false; }
-    const reg = await navigator.serviceWorker.ready;
-    let sub = await reg.pushManager.getSubscription();
-    if (!sub) sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64urlParaBytes(VAPID_PUBLICA) });
-    const j = sub.toJSON();
-    enfileirarUpsert('push_subscriptions', { id: novoId(), user_id: usuario.id, endpoint: j.endpoint, p256dh: j.keys.p256dh, auth: j.keys.auth });
-    processarFila();
+    await registrarPush(await inscricaoPush({ criar: true }));
     store.gravar(CHAVES.push, true);
+    salvarFuso();
+    vibrar(10);
     aviso('Notificações ativas neste aparelho');
     return true;
   } catch (e) {
     console.warn('Push', e);
-    aviso('Não deu para ativar as notificações agora.');
+    aviso(navigator.onLine ? 'Não deu para ativar as notificações agora. Tente de novo.' : 'Sem conexão. Ative as notificações quando a internet voltar.');
     return false;
+  }
+}
+
+/* Uma vez por abertura: o iOS pode trocar a inscrição, e a conta pode ter mudado. */
+let pushConferido = false;
+async function conferirPush() {
+  if (pushConferido || !usuario || !pushLigado() || !navigator.onLine) return;
+  pushConferido = true;
+  try {
+    const sub = await inscricaoPush({ criar: true });
+    if (sub) await registrarPush(sub);
+    salvarFuso();
+  } catch (e) { pushConferido = false; console.warn('Push: inscrição não confirmada', e); }
+}
+
+/** Os lembretes seguem o relógio do aparelho: viajou, o fuso vai junto. */
+function salvarFuso() {
+  const fuso = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  if (fuso && cache.settings && cache.settings.timezone && cache.settings.timezone !== fuso) salvarSettings({ timezone: fuso });
+}
+
+/** Saiu da conta: este aparelho deixa de receber os lembretes dela (volta ao entrar de novo). */
+async function soltarPush() {
+  if (!pushLigado()) return;
+  try {
+    const sub = await inscricaoPush({ criar: false });
+    if (sub) await apagarPush(sub.endpoint);
+  } catch (e) { console.warn('Push: inscrição não apagada', e); }
+}
+
+function opcoesPush() {
+  abrirEditor({
+    titulo: 'Notificações',
+    sub: 'Os lembretes chegam na tela de bloqueio, mesmo com o app fechado.',
+    html: '<button type="button" class="btn-principal press" data-acao="push-testar">Enviar uma de teste</button>',
+    apagar: {
+      rotulo: 'Desligar neste aparelho', perigo: true,
+      fn: () => {
+        soltarPush().then(async () => { const sub = await inscricaoPush({ criar: false }); if (sub) await sub.unsubscribe(); })
+          .catch((e) => console.warn('Push', e)).finally(() => { store.gravar(CHAVES.push, false); if (estado.tela === 'ajustes') renderAjustes(); });
+        aviso('Notificações desligadas neste aparelho');
+        return true;
+      },
+    },
+  });
+}
+
+async function enviarTestePush() {
+  try {
+    pushConferido = false;
+    await conferirPush();
+    const n = await testarPush();
+    fecharSheet();
+    aviso(n ? 'Enviada. Bloqueie a tela: ela chega em alguns segundos.' : 'Nenhum aparelho inscrito. Ative as notificações de novo.', { duracao: 6000 });
+  } catch (e) {
+    console.warn('Push', e);
+    aviso(navigator.onLine ? 'Não deu para enviar o teste agora.' : 'Sem conexão para enviar o teste.');
   }
 }
 
 async function mudarLembrete(input) {
   const k = input.dataset.k;
   const ligado = input.checked;
-  if (ligado && !store.ler(CHAVES.push, false)) {
+  if (ligado && !pushLigado()) {
     const ok = await ativarNotificacoes();
     if (!ok) { input.checked = false; return; }
   }
@@ -4975,139 +5683,86 @@ function avisoSoLocal() {
     ? `<p class="dica alerta">${ic(P.atencao, 18)}<span>Os planos estão só neste aparelho. Para guardar no Supabase, rode <b>supabase/003_dietas.sql</b> no SQL Editor (de novo, se já tinha rodado: ele ganhou colunas); o app envia sozinho depois.</span></p>` : '';
 }
 
-function renderDietas() {
-  const el = $('#dietas');
-  if (!cache.settings) { el.innerHTML = ''; return; }
+/** Aba Plano: o plano em andamento e os outros, ou o resumo da semana. */
+function renderPlano() {
+  const el = $('#plano');
+  if (!cache.settings) { el.innerHTML = carregandoHTML(); return; }
   const hoje = dietaAtiva();
-  const lista = [...cache.diets].sort((a, b) => (a.sort - b.sort) || a.name.localeCompare(b.name, 'pt-BR'));
-  const cartoes = lista.map((d) => {
-    const t = totaisDieta(d);
-    const n = refeicoesNaDieta(d).length;
-    const ativa = hoje && hoje.id === d.id;
-    return `<button type="button" class="dieta-cartao press${ativa ? ' is-ativa' : ''}" data-acao="abrir-dieta" data-id="${d.id}">
-      <span class="dc-topo"><span class="dc-nome">${esc(d.name)}</span>${ativa ? `<span class="chip chip-icone c-ok">${ic(P.check, 12, 3)}Hoje</span>` : ''}</span>
-      <span class="li-sub num">${subPlano(d)}</span>
-      <span class="dc-kcal num"><b>${fmt.int(metaDaDieta(d))}</b> <small>kcal de meta · ${fmt.int(t.kcal)} previstas</small></span>
-      <span class="ltv-macros num">${macrosIcHTML(t, { int: true })}<span class="dc-n">${n} ${n === 1 ? 'refeição' : 'refeições'}</span></span>
-    </button>`;
-  }).join('');
   el.innerHTML = `
-    <div class="barra-topo">
-      <button type="button" class="btn-circ press" data-acao="voltar" aria-label="Voltar">${ic(P.voltar, 20, 2.2)}</button>
-      <button type="button" class="btn-escuro press" data-acao="dieta-nova">${ic(P.mais, 18, 2.4)}Novo plano</button>
-    </div>
-    <header class="cabecalho cabecalho-pilha">
-      <p class="sobretitulo num">${hoje ? `Hoje: ${esc(hoje.name)}` : 'Nenhum plano hoje'}</p>
-      <h1 class="titulo">Planos</h1></header>
-    ${avisoSoLocal()}
-    ${lista.length ? `<div class="dietas-lista">${cartoes}</div>` : `<div class="cartao vazio-dieta">
+    <header class="cabecalho"><p class="sobretitulo num">${hoje ? `${esc(hoje.name)} · ${minuscula(subPlano(hoje))}` : 'Nenhum plano em andamento'}</p>
+      <h1 class="titulo">Plano</h1></header>
+    ${segmentadoHTML({ acao: 'plano-aba', opcoes: ['Planos', 'Semana'], sel: estado.planoAba, rotulo: 'Ver' })}
+    <div id="plano-corpo" class="plano-corpo"></div>`;
+  renderPlanoCorpo();
+}
+
+function renderPlanoCorpo(animar = false) {
+  const corpo = $('#plano-corpo');
+  corpo.innerHTML = estado.planoAba ? semanaHTML() : planosHTML();
+  if (animar) corpo.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 180, easing: 'ease' });
+}
+
+function planosHTML() {
+  const hoje = dietaAtiva();
+  const lista = cache.diets.filter((d) => !hoje || d.id !== hoje.id)
+    .sort((a, b) => (a.sort - b.sort) || a.name.localeCompare(b.name, 'pt-BR'));
+  const cartoes = lista.map((d) => {
+    const n = refeicoesNaDieta(d).length;
+    return `<button type="button" class="linha-item alta" data-acao="abrir-dieta" data-id="${d.id}">
+      <span class="li-texto"><span class="li-titulo">${esc(d.name)}</span><span class="li-sub num">${subPlano(d)} · ${n} ${n === 1 ? 'refeição' : 'refeições'}</span></span>
+      <span class="li-valor num">${fmt.int(metaDaDieta(d))} kcal</span>${ic(P.avancar, 16, 2.2, ' class="chevron"')}</button>`;
+  }).join('');
+  if (!cache.diets.length) {
+    return `<div class="cartao vazio-dieta">
       <span class="icone-44 icone-violeta">${ic(P.prato, 24, 1.8)}</span>
-      <h2 class="h2-16">Monte seus planos</h2>
-      <p class="texto-14">Cada plano tem início e fim, objetivo, meta de calorias, metas de macros e as refeições com os alimentos. Quando acaba, você vê o resultado do período.</p>
-      <button type="button" class="btn-principal press" data-acao="dieta-nova">${ic(P.mais, 18, 2.4)}Criar plano</button></div>`}
+      <h2 class="h2-16">Monte seu primeiro plano</h2>
+      <p class="texto-14">Início e fim, objetivo, metas e as refeições com os alimentos. Quando acaba, você vê o resultado do período.</p>
+      <button type="button" class="btn-principal press" data-acao="dieta-nova">${ic(P.mais, 18, 2.4)}Criar plano</button></div>`;
+  }
+  return `${avisoSoLocal()}
+    ${hoje ? planoEmAndamentoHTML(hoje) : ''}
+    ${lista.length ? `<h2 class="titulo-grupo">${hoje ? 'Outros planos' : 'Seus planos'}</h2><div class="grupo">${cartoes}</div>` : ''}
+    <button type="button" class="btn-fantasma press" data-acao="dieta-nova">${ic(P.mais, 18, 2.2)}Novo plano</button>
     <p class="nota-rodape">Só um plano vale por vez. Começar outro encerra o atual na véspera.</p>`;
 }
+
+/** Plano de hoje: período, metas e as refeições com o horário (que é também o do lembrete). */
+function planoEmAndamentoHTML(d) {
+  const hoje = R.hojeSP();
+  const { n, total } = diaDoPlano(d, hoje);
+  const restam = R.diasEntre(hoje, d.ends_on);
+  const metas = metasDe(d);
+  const g = (k) => (metas[k] ? fmt.int(num(metas[k].target_g)) : '–');
+  const avisa = cache.settings.remind_meals !== false && pushLigado();
+  const refs = refeicoesNaDieta(d).map((m) => {
+    const itens = itensDietaValores(d, m.id);
+    return `<button type="button" class="linha-item alta" data-acao="editar" data-ed="refeicao" data-id="${m.id}" aria-label="${esc(m.name)}, ${m.default_time || 'sem horário'}. Toque para mudar o nome ou o horário.">
+      <span class="pr-hora num">${m.default_time || '—'}</span>
+      <span class="li-texto"><span class="li-titulo">${esc(m.name)}</span><span class="li-sub reticencias">${itens.length ? esc(itens.map((e) => nomeCurto(e.food_name)).join(', ')) : 'Sem alimentos'}</span></span>
+      <span class="li-valor num">${fmt.int(R.somarItens(itens).kcal)}</span>${ic(P.avancar, 16, 2.2, ' class="chevron"')}</button>`;
+  }).join('');
+  return `<section class="cartao plano-atual" aria-labelledby="pa-h">
+      <button type="button" class="pa-topo press" data-acao="abrir-dieta" data-id="${d.id}">
+        <span class="li-texto"><span class="rotulo-12 num">Dia ${n} de ${total} · ${restam === 0 ? 'último dia' : `faltam ${restam} ${restam === 1 ? 'dia' : 'dias'}`}</span>
+          <span class="pa-nome" id="pa-h">${esc(d.name)}</span></span>
+        <span class="pa-abrir">Abrir${ic(P.avancar, 14, 2.4)}</span></button>
+      <span class="pc-barra" aria-hidden="true"><span style="transform:scaleX(${Math.max(0, Math.min(1, n / total)).toFixed(4)})"></span></span>
+      <dl class="pa-metas num">
+        <div><dt>Meta</dt><dd>${fmt.int(metaDaDieta(d))}<small> kcal</small></dd></div>
+        <div><dt>${icMacro('prot', 13)}Prot.</dt><dd>${g('protein')}<small> g</small></dd></div>
+        <div><dt>${icMacro('carb', 13)}Carbo</dt><dd>${g('carb')}<small> g</small></dd></div>
+        <div><dt>${icMacro('gord', 13)}Gord.</dt><dd>${g('fat')}<small> g</small></dd></div>
+      </dl></section>
+    ${refs ? `<h2 class="titulo-grupo">Refeições</h2><div class="grupo">${refs}</div>
+      <p class="nota-grupo">${avisa ? 'Cada refeição avisa no horário dela. Mudou o horário, mudou o aviso.' : 'Ative as notificações em Ajustes para ser avisado no horário de cada refeição.'}</p>` : ''}`;
+}
+
+/** "Batata, inglesa, cozida" → "Batata": os nomes da TACO sem os qualificadores. */
+const nomeCurto = (nome) => String(nome || '').split(',')[0].trim();
 
 /** Meta de calorias da dieta (dietas antigas sem meta usam a geral de hoje). */
 function metaDaDieta(d) {
   return num(d.kcal) || (() => { const m = R.metaVigente(cache.kcal_targets, R.hojeSP()); return m ? num(m.kcal) : 2900; })();
-}
-
-// Uma única data de leitura para todas as séries, com escalas independentes.
-function historicoPlano(d) {
-  if (!d.started_on || d.started_on > R.hojeSP()) return '';
-  const fim = d.ends_on < R.hojeSP() ? d.ends_on : R.hojeSP();
-  const janela = estado.dieta.janela ?? 1;
-  const n = Math.min([7, 30, Infinity][janela], R.diasEntre(d.started_on, fim) + 1);
-  if (n < 1) return '';
-  const dias = Array.from({ length: n }, (_, i) => R.somarDias(fim, i + 1 - n));
-  const dv = derivados();
-  const r = resumoDoPlano(d);
-  const perfil = store.ler('rumo.rfm.' + usuario.id, {});
-  const historico = Object.entries(perfil.medidas || {}).filter(([dia]) => dia >= d.started_on && dia <= fim).sort();
-  const ultima = historico.at(-1);
-  const series = [
-    ['Peso', 'kg', 'azul-icone', dias.map((dia) => dv.pesos[dia] ?? null)],
-    ['Calorias', 'kcal', 'kcal-forte', dias.map((dia) => dv.kcal[dia] ?? null)],
-    ...MACROS.map((m) => [m.nome, 'g', m.t === 'c' ? 'carb-texto' : m.t === 'p' ? 'prot' : 'gord-escuro',
-      dias.map((dia) => macroIncompleto(dia, m) ? null : dv.totais.get(dia)?.[m.t] ?? null)]),
-  ];
-  if (ultima) series.push(['Gordura est.', '%', 'violeta', dias.map((dia) => perfil.medidas[dia]?.valor ?? null)]);
-  const selecionado = dias.includes(estado.dieta.leitura) ? dias.indexOf(estado.dieta.leitura) : n - 1;
-  estado.dieta.grafico = { dias, series };
-  const linhas = series.map(([nome, unidade, cor, valores], j) => {
-    const validos = valores.filter((x) => x !== null);
-    const min = Math.min(...validos), max = Math.max(...validos);
-    const x = (i) => 5 + 190 * (n === 1 ? 0.5 : i / (n - 1));
-    const y = (v) => max === min ? 23 : 40 - (v - min) / (max - min) * 34;
-    let pontos = '', caminho = '';
-    valores.forEach((v, i) => {
-      if (v === null) return;
-      caminho += (valores[i - 1] == null ? 'M' : 'L') + x(i) + ' ' + y(v);
-      pontos += `<circle cx="${x(i)}" cy="${y(v)}" r="${n > 30 ? 1 : 2.4}"/>`;
-    });
-    return `<div class="serie" style="--cor:var(--${cor})">
-      <div>${nome}<strong class="num" id="serie-${j}">${valorSerie(valores[selecionado], unidade)}</strong></div>
-      <svg viewBox="0 0 200 46" aria-hidden="true">
-        <path d="M5 23H195" stroke="var(--linha)" />
-        <path d="${caminho}" stroke="currentColor" stroke-width="2" stroke-linejoin="round" fill="none"/>
-        ${pontos}<path class="cursor-dia" d="M${x(selecionado)} 0v46" stroke="var(--texto)" opacity=".38"/>
-      </svg></div>`;
-  }).join('');
-  return `<h2 class="titulo-grupo">Evolução no plano</h2>
-    <section class="cartao painel-plano">
-      ${segmentadoHTML({ acao: 'plano-janela', opcoes: ['7 dias', '30 dias', 'Tudo'], sel: janela, rotulo: 'Período do gráfico' })}
-      <div class="serie-topo"><b id="serie-data">${dataMedia(dias[selecionado])}</b>
-      <span>${r.ritmo === null ? 'Ritmo após 14 dias' : sinal(r.ritmo, fmt.d2) + ' kg/sem no plano'}</span></div>
-      <div>${linhas}</div>
-      ${n > 1 ? `<div><input type="range" min="0" max="${n - 1}" value="${selecionado}" aria-label="Dia do gráfico" aria-valuetext="${dataMedia(dias[selecionado])}" data-campo="serie-dia">
-        <div class="serie-topo"><span>${diaMes(dias[0])}</span><span>${diaMes(fim)}</span></div></div>` : ''}
-      <p>Escalas individuais. Traços indicam registros ausentes ou macros incompletos.</p>
-      <details><summary>Gordura corporal · ${ultima ? fmt.d1(ultima[1].valor) + '% em ' + diaMes(ultima[0]) : 'Estimar'}</summary>
-        <form class="registro" data-form="rfm">
-          <p>Estimativa RFM para adultos. Meça a cintura logo acima do osso do quadril. A medida do umbigo no check-in é diferente.</p>
-          <label>Data da medida<input type="date" name="dia" required min="${d.started_on}" max="${fim}" value="${fim}"></label>
-          <div class="registro-grade">
-            <label>Altura (cm)<input name="altura" required inputmode="decimal" value="${esc(perfil.altura)}"></label>
-            <label>Cintura (cm)<input name="cintura" required inputmode="decimal" value="${esc(perfil.medidas?.[fim]?.cintura)}"></label>
-          </div>
-          <label>Sexo usado na fórmula<select name="sexo" required><option value="">Selecione</option>
-            <option value="M" ${perfil.sexo === 'M' ? 'selected' : ''}>Masculino</option>
-            <option value="F" ${perfil.sexo === 'F' ? 'selected' : ''}>Feminino</option></select></label>
-          <button class="btn-principal press">Salvar estimativa</button>
-          <p>Salvo só neste aparelho. A fórmula usa altura, cintura e sexo. O resultado é aproximado.</p>
-        </form>
-      </details>
-    </section>`;
-}
-
-function valorSerie(v, unidade) {
-  return v === null ? '—' : (unidade === 'kg' || unidade === '%' ? fmt.d1(v) : fmt.int(v)) + ' ' + unidade;
-}
-
-function lerSerie(el) {
-  const { dias, series } = estado.dieta.grafico;
-  const i = Number(el.value);
-  estado.dieta.leitura = dias[i];
-  el.setAttribute('aria-valuetext', dataMedia(dias[i]));
-  $('#serie-data').textContent = dataMedia(dias[i]);
-  series.forEach(([, unidade, , valores], j) => {
-    $('#serie-' + j).textContent = valorSerie(valores[i], unidade);
-  });
-  $$('.cursor-dia').forEach((path) => path.setAttribute('d', 'M' + (5 + 190 * i / (dias.length - 1)) + ' 0v46'));
-}
-
-function salvarRFM(form) {
-  const { dia, altura, cintura, sexo } = Object.fromEntries(new FormData(form));
-  const valor = R.gorduraRFM(num(altura), num(cintura), sexo);
-  if (valor === null) return aviso('Confira a altura e a cintura em centímetros.');
-  const chave = 'rumo.rfm.' + usuario.id;
-  const medidas = store.ler(chave, {}).medidas || {};
-  medidas[dia] = { cintura: num(cintura), valor };
-  store.gravar(chave, { medidas, altura: num(altura), sexo });
-  Object.assign(estado.dieta, { leitura: dia, janela: 2 });
-  renderDieta();
-  aviso('Estimativa RFM · ' + fmt.d1(valor) + '%');
 }
 
 function renderDieta() {
@@ -5197,6 +5852,7 @@ function renderDieta() {
       ${acoes}</section>`;
   }
 
+  const ritmoPlano = st === 'ativo' || st === 'encerrado' ? resumoDoPlano(d).ritmo : null;
   const regra = (k) => { const g = metas[k]; return g ? fmt.int(num(g.target_g)) : '–'; };
   const STATUS = { rascunho: 'Rascunho', agendado: 'Plano agendado', ativo: 'Plano em andamento', encerrado: 'Plano encerrado' };
   el.innerHTML = `
@@ -5209,7 +5865,10 @@ function renderDieta() {
       <h1 class="titulo">${esc(d.name)}</h1></header>
     ${avisoSoLocal()}
     ${periodo}
-    ${historicoPlano(d)}
+    ${st === 'ativo' || st === 'encerrado' ? `<button type="button" class="cartao-linha hov press" data-acao="aba" data-aba="evolucao">
+      <span class="icone-40 icone-violeta">${ic(P.evolucao, 20)}</span>
+      <span class="cl-texto"><span class="cl-titulo">Ver a evolução</span><span class="cl-sub num">${ritmoPlano === null ? 'Peso, calorias, macros e medidas' : `${sinal(ritmoPlano, fmt.d2)} kg por semana neste plano`}</span></span>
+      ${ic(P.avancar, 18, 2.2)}</button>` : ''}
     <h2 class="titulo-grupo">Objetivo</h2>
     <div class="grupo">
       ${linhaAjuste({ acao: 'editar', dados: `data-ed="pesos" data-id="${d.id}"`, titulo: 'Peso inicial → alvo', valor: `${fmt.d1(o.pesoInicial)} → ${fmt.d1(o.pesoAlvo)} kg` })}
@@ -5268,7 +5927,7 @@ function novaDieta() {
       const d = salvarDieta({ id: novoId(), name: v.name.slice(0, 40), active: false, started_on: null, ends_on: null, closed_at: null,
         kcal: metaKcalEm(hoje), macros, meals, goals, sort: n }, {});
       salvarPeriodo(d, v.ini, v.fim);
-      aposVoltar = () => { if (['dietas', 'hoje', 'dieta'].includes(estado.tela)) irPara('dieta', { id: d.id }); };
+      aposVoltar = () => { if (['plano', 'hoje', 'dieta'].includes(estado.tela)) irPara('dieta', { id: d.id }); };
       return null;
     },
   });
@@ -5468,12 +6127,12 @@ function copiarParaDieta(d, data, mealId = null) {
    5. NAVEGAÇÃO, EVENTOS GLOBAIS E SERVICE WORKER
    ===================================================================== */
 
-const PROFUNDIDADE = { login: 0, hoje: 0, evolucao: 1, semana: 1, ajustes: 1, refeicao: 2, alimentos: 2, metas: 2, checkin: 2, dietas: 2, dieta: 3, resultado: 4, alimento: 4 };
-const ABAS = new Set(['hoje', 'evolucao', 'semana', 'ajustes']);
+const PROFUNDIDADE = { login: 0, hoje: 0, plano: 1, evolucao: 1, ajustes: 1, refeicao: 2, alimentos: 2, metas: 2, checkin: 2, dieta: 3, resultado: 4, alimento: 4 };
+const ABAS = new Set(['hoje', 'plano', 'evolucao', 'ajustes']);
 const RENDER = {
-  login: renderLogin, hoje: renderHoje, evolucao: renderEvolucao, semana: renderSemana, ajustes: renderAjustes,
+  login: renderLogin, hoje: renderHoje, plano: renderPlano, evolucao: renderEvolucao, ajustes: renderAjustes,
   refeicao: renderRefeicao, alimentos: renderAlimentos, alimento: renderAlimento, metas: renderMetas, checkin: renderCheckin,
-  dietas: renderDietas, dieta: renderDieta, resultado: renderResultado,
+  dieta: renderDieta, resultado: renderResultado,
 };
 const rolagens = {};     // posição de rolagem de cada tela
 let aposVoltar = null;   // ação para depois de um history.back()
@@ -5489,6 +6148,8 @@ function hashDe(s) {
 
 function estadoDoHash(hash) {
   const [tela, a, b] = String(hash || '').replace(/^#/, '').split('/');
+  // Endereços antigos: a Semana e a lista de planos agora ficam na aba Plano.
+  if (tela === 'semana' || tela === 'dietas') { estado.planoAba = tela === 'semana' ? 1 : 0; return { tela: 'plano' }; }
   if (!RENDER[tela] || tela === 'login') return null;
   if (tela === 'refeicao') return a && /^\d{4}-\d{2}-\d{2}$/.test(b || '') ? { tela, mealId: a, data: b } : null;
   if (tela === 'alimento') return { tela, id: a && a !== 'novo' ? a : null };
@@ -5650,6 +6311,7 @@ function trocarAba(aba) {
 window.addEventListener('popstate', (e) => {
   if (leitor) fecharLeitor(null);
   fecharSeletorDieta({ focar: false });
+  fecharPasta({ animar: false });
   const s = e.state || estadoDoHash(location.hash) || { tela: 'hoje' };
   if (sheetAtual && !s.sheet) fecharSheetAgora();
   if (!$('#resumo').hidden && !s.popup) fecharResumoAgora();
@@ -5804,8 +6466,10 @@ function fecharResumoAgora() {
 // Um lembrete por conta, aparelho e dia em São Paulo. Só prossegue para
 // as medidas de segunda ao dispensar o primeiro diálogo da mesma abertura.
 let destinoPush = null;
+let refeicaoPush = null;   // refeição tocada na notificação
 let segundaPendente = null;
 function verificarRotina() {
+  if (abrirRefeicaoDoPush()) return;
   if (!usuario || !cache.settings || document.hidden || estado.tela === 'login' || sheetAtual ||
       !$('#resumo').hidden || seletorAberto() || leitor || estado.tela === 'checkin') return;
   const { data, hora } = R.agoraSP();
@@ -5837,7 +6501,24 @@ function depoisDaRotina() {
   }
 }
 
-function receberPush(tipo) {
+/** Tocou no lembrete de uma refeição: abre a refeição de hoje (prevista, para confirmar ou ajustar). */
+function abrirRefeicaoDoPush() {
+  if (!refeicaoPush || !usuario || !cache.settings || estado.tela === 'login') return false;
+  const mealId = refeicaoPush;
+  refeicaoPush = null;
+  if (!derivados().refeicoes.has(mealId)) return false;
+  const params = { mealId, data: R.hojeSP() };
+  estado.data = params.data;
+  if (leitor) fecharLeitor(null);
+  if (!$('#resumo').hidden) fecharResumoAgora();
+  if (sheetAtual) trocarSheetPorTela('refeicao', params);
+  else if (estado.tela === 'refeicao') { aplicarParams({ tela: 'refeicao', ...params }); history.replaceState({ tela: 'refeicao', ...params }, '', hashDe({ tela: 'refeicao', ...params })); renderTelaAtual(); }
+  else irPara('refeicao', params);
+  return true;
+}
+
+function receberPush(tipo, ref = null) {
+  if (tipo === 'refeicao') { refeicaoPush = ref; abrirRefeicaoDoPush(); return; }
   if (!['pesagem', 'resumo'].includes(tipo)) return;
   if ((tipo === 'pesagem' && sheetAtual === $('#sheet-peso')) ||
       (tipo === 'resumo' && !$('#resumo').hidden)) return;
@@ -5865,12 +6546,6 @@ function atualizarTelaComDados() {
 }
 
 const ACOES = {
-  'plano-janela': (el) => {
-    estado.dieta.janela = +el.dataset.i;
-    estado.dieta.leitura = null;
-    renderDieta();
-    $('#dieta [data-acao="plano-janela"][aria-pressed="true"]').focus({ preventScroll: true });
-  },
   aba: (el) => trocarAba(el.dataset.aba),
   ir: (el) => {
     irPara(el.dataset.tela);
@@ -5888,29 +6563,24 @@ const ACOES = {
   },
   'escolher-dia': (el) => { estado.data = el.dataset.data; vibrar(5); renderHoje(); },
   'abrir-peso': (el) => abrirPeso({ manual: el.dataset.manual === '1' }),
-  'abrir-add': (el) => abrirAdd({ mealId: el.dataset.meal || null, data: el.dataset.data || null }),
-  'abrir-refeicao': (el) => irPara('refeicao', { mealId: el.dataset.meal, data: el.dataset.data || estado.data }),
+  'abrir-add': (el) => {
+    const { meal, data } = el.dataset;
+    fecharPasta({ animar: false });
+    abrirAdd({ mealId: meal || null, data: data || null });
+  },
+  'abrir-refeicao': (el) => {
+    const { meal, data } = el.dataset;
+    fecharPasta({ animar: false });
+    irPara('refeicao', { mealId: meal, data: data || estado.data });
+  },
+  'pasta-abrir': (el) => abrirPasta(el),
+  'pasta-fechar': () => fecharPasta(),
+  'pasta-hora': (el) => {
+    const { data } = pasta;
+    fecharPasta({ animar: false });
+    abrirMenuRefeicao(el.dataset.meal, data);
+  },
   'dia-passo': (el) => mudarDia(Number(el.dataset.passo)),
-  'lt-agora': () => {
-    const h = R.hojeSP();
-    vibrar(5);
-    if (estado.data !== h) { estado.data = h; estado.ltSeguir = true; renderHoje(); return; }
-    const rol = $('#hoje .lt-rolagem');
-    if (!rol) return;
-    lt.programado = true;
-    rol.scrollTo({ left: Math.max(0, ltCentroDe(h, h, ltDias(h)) - rol.clientWidth / 2), behavior: semMovimento() ? 'auto' : 'smooth' });
-  },
-  'lt-pular': (el) => {
-    const rol = $('#hoje .lt-rolagem');
-    if (!rol) return;
-    const alvo = ltAlvo(rol, Number(el.dataset.passo));
-    if (alvo === null) return;
-    vibrar(5);
-    const left = Math.max(0, alvo - rol.clientWidth / 2);
-    // Perto: desliza; longe (outro dia): vai direto. O dia na tela acompanha ao parar.
-    const perto = Math.abs(left - rol.scrollLeft) < LT_DIA_PX / 2;
-    rol.scrollTo({ left, behavior: perto && !semMovimento() ? 'smooth' : 'auto' });
-  },
   'dia-hoje': () => { const h = R.hojeSP(); if (estado.data !== h) mudarDia(R.diasEntre(estado.data, h)); },
   'abrir-checkin': (el) => irPara('checkin', { semana: Number(el.dataset.semana) || semanaAtual() }),
   'abrir-resumo': () => abrirResumo(estado.data),
@@ -5934,22 +6604,21 @@ const ACOES = {
   'peso-salvar': () => salvarPeso(),
   'garmin-atualizar': () => atualizarGarmin(),
 
-  'foto-conectar': conectarFoto,
-  'foto-revisar': revisarFoto,
-  'foto-copiar': async () => {
-    const campo = $('#foto-prompt');
-    try { await navigator.clipboard.writeText(campo.value); aviso('Pedido copiado'); }
-    catch { campo.select(); aviso('Selecione Copiar para levar o pedido.'); }
-  },
+  'foto-copiar': () => copiarPrompt(),
+  'foto-colar': () => colarResposta(),
   'add-tipo': (el) => {
     const a = estado.add;
     if ((a.tipo || 0) === +el.dataset.i) return;
-    Object.assign(a, { tipo: +el.dataset.i, foodId: null, pedido: null });
+    Object.assign(a, { tipo: +el.dataset.i, foodId: null, erroFoto: null });
+    vibrar(5);
     renderAdd();
   },
   'add-refeicao': (el) => {
-    if (estado.add.pedido) return aviso('O pedido está vinculado a esta refeição.');
-    estado.add.mealId = el.dataset.meal || null;
+    const a = estado.add;
+    if ((a.mealId || '') === el.dataset.meal) return;
+    // O prompt cita a refeição: trocou, precisa copiar de novo.
+    Object.assign(a, { mealId: el.dataset.meal || null, copiado: false, trocar: false, erroFoto: null });
+    vibrar(5);
     renderAdd();
   },
   'add-escolher': (el) => {
@@ -6067,10 +6736,6 @@ const ACOES = {
   'plano-periodo': () => { const d = dietaPorId(estado.dieta.id); if (d) periodoPlano(d); },
   'plano-encerrar': () => { const d = dietaPorId(estado.dieta.id); if (d) encerrarPlano(d); },
   'abrir-resultado': (el) => irPara('resultado', { id: el.dataset.id || estado.dieta.id }),
-  'editar-refeicoes': () => {
-    const d = dietaDoDia(estado.data) || dietaAtiva();
-    if (d) irPara('dieta', { id: d.id }); else novaDieta();
-  },
   'seletor-abrir': (el) => abrirSeletorDieta(el),
   'seletor-fechar': () => fecharSeletorDieta(),
   'menu-resultado': (el) => { fecharSeletorDieta({ focar: false }); irPara('resultado', { id: el.dataset.id }); },
@@ -6149,20 +6814,24 @@ const ACOES = {
   'metas-salvar': () => salvarMetas(),
 
   'checkin-salvar': () => salvarCheckin(),
-  'semana-mudar': (el) => { estado.semana += Number(el.dataset.d); renderSemana(); },
-  'aplicar-meta': () => aplicarMeta(),
-  'evo-modo': (el) => {
-    estado.evoModo = Number(el.dataset.i);
-    const seg = el.closest('.segmentado');
-    $('.seg-ind', seg).style.transform = `translateX(${estado.evoModo * 100}%)`;
-    $$('.seg-btn', seg).forEach((b, i) => b.setAttribute('aria-pressed', String(i === estado.evoModo)));
-    const largura = Math.min(480, $('#evolucao').clientWidth) - 76;
-    $('#evo-grafico').innerHTML = graficoHTML(estado.evoModo, largura);
+  'semana-mudar': (el) => { estado.semana += Number(el.dataset.d); vibrar(5); renderPlano(); },
+  'plano-aba': (el) => {
+    const i = Number(el.dataset.i);
+    if (i === estado.planoAba) return;
+    estado.planoAba = i;
+    moverSegmentado(el.closest('.segmentado'), i);
+    vibrar(5);
+    renderPlanoCorpo(true);
   },
+  'aplicar-meta': () => aplicarMeta(),
+  'evo-periodo': (el) => mudarPeriodo(Number(el.dataset.i), el.closest('.segmentado')),
+  'gordura-registrar': () => registrarGordura(),
 
   editar: (el) => abrirEditor(EDITORES[el.dataset.ed](el.dataset.id, el.dataset.plano)),
   'editor-apagar': () => { const ed = estado.editor; if (ed && ed.apagar && ed.apagar.fn() !== false) { fecharSheet(); renderTelaAtual(); } },
   'ativar-push': async () => { await ativarNotificacoes(); renderAjustes(); },
+  'push-opcoes': () => opcoesPush(),
+  'push-testar': () => enviarTestePush(),
   importar: () => { carregarXLSX().catch(() => {}); $('#arquivo-importar').click(); },
   exportar: (el) => exportar(el.dataset.tipo),
   sair: () => sair(),
@@ -6193,8 +6862,9 @@ function trocarSheetPorTela(tela, params) {
 
 /* Campos: cada tecla atualiza só o que depende dela (sem redesenhar a tela e perder o foco). */
 const CAMPOS = {
-  'serie-dia': lerSerie,
   prato: (el) => { (estado.add.prato ||= {})[el.name] = el.value; },
+  // Colou no campo: se já dá para ler, aplica sem outro toque.
+  'foto-json': (el) => { if (!R.lerRespostaFoto(el.value).erro) aplicarFoto(el.value); },
   'gasto-resumo': (el) => {
     estado.gastoResumo = el.value = el.value.replace(/\D/g, '');
     const gasto = num(el.value) ?? num(logDo(estado.resumoData)?.kcal_burned);
@@ -6237,6 +6907,7 @@ const CAMPOS = {
 };
 
 const MUDANCAS = {
+  'foto-modo': (el) => { estado.add.trocar = el.value === 'trocar'; vibrar(5); },
   'peso-manual': (el) => {
     estado.peso.manual = el.checked;
     if (el.checked && !estado.peso.kout) { const g = garminTotal(logDo(estado.peso.data)); if (g) estado.peso.kout = String(Math.round(g)); }
@@ -6278,7 +6949,6 @@ function ligarEventos() {
   });
   document.addEventListener('submit', (e) => {
     e.preventDefault();
-    if (e.target.dataset.form === 'rfm') salvarRFM(e.target);
     if (e.target.dataset.form === 'prato') salvarPrato(e.target);
     if (e.target.dataset.form === 'login') enviarLogin();
     if (e.target.id === 'editor-corpo') enviarEditor();
@@ -6288,6 +6958,7 @@ function ligarEventos() {
     if (e.key === 'Escape') {
       if (leitor) fecharLeitor(null);
       else if (seletorAberto()) fecharSeletorDieta();
+      else if (pasta) fecharPasta();
       else if (!$('#resumo').hidden) fecharResumo();
       else if (sheetAtual) fecharSheet();
     }
@@ -6308,13 +6979,21 @@ function ligarEventos() {
   ligarNavCompacta();
   ligarReguas();
   ligarSegurarCartoes();
+  ligarLinhaTempo();
+  ligarGraficos();
   if (window.visualViewport) {
     visualViewport.addEventListener('resize', ajustarAoTeclado);
     visualViewport.addEventListener('scroll', ajustarAoTeclado);
   }
 
   // Girar o aparelho ou redimensionar solta o menu do botão: fecha.
-  window.addEventListener('resize', () => fecharSeletorDieta({ focar: false }));
+  let larg = window.innerWidth;
+  window.addEventListener('resize', () => {
+    fecharSeletorDieta({ focar: false });
+    fecharPasta({ animar: false });
+    if (larg !== window.innerWidth && estado.tela === 'evolucao') renderEvolucao();   // os gráficos têm largura em px
+    larg = window.innerWidth;
+  });
 
   // Conexão: reenvia a fila quando volta e quando o app volta para a frente.
   window.addEventListener('online', () => sincronizar({ forcar: true }));
@@ -6353,7 +7032,7 @@ function registrarServiceWorker() {
   navigator.serviceWorker.addEventListener('message', (e) => {
     const m = e.data || {};
     if (m.tipo === 'versao') { const el = $('#versao'); if (el) el.textContent = `BodyEvo · ${m.versao}`; }
-    if (m.tipo === 'abrir') receberPush(m.abrir);
+    if (m.tipo === 'abrir') receberPush(m.abrir, m.ref);
   });
   navigator.serviceWorker.register('./sw.js').catch((e) => console.warn('Service worker não registrado', e));
 }
@@ -6369,6 +7048,7 @@ function iniciar() {
   const params = new URLSearchParams(location.search);
   const abrir = params.get('abrir');
   if (['pesagem', 'resumo'].includes(abrir)) destinoPush = abrir;
+  if (abrir === 'refeicao') refeicaoPush = params.get('ref');
   if (abrir) history.replaceState(history.state, '', location.pathname + location.hash);
 
   if (!MODO_LOCAL) {
@@ -6407,7 +7087,8 @@ function iniciar() {
     if (cache.settings) {
       sincronizar({ forcar: true });
       setTimeout(verificarRotina, 250);
-    } else sincronizar({ forcar: true }).then(verificarRotina);
+      setTimeout(conferirPush, 3000);
+    } else sincronizar({ forcar: true }).then(() => { migrarRFM(); verificarRotina(); conferirPush(); });
   }
   registrarServiceWorker();
 }
