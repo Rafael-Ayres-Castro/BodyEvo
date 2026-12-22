@@ -1741,10 +1741,9 @@ function fecharPlanoHTML() {
    ao tocar fora. Tocar num plano abre o plano (lá ele começa, muda de datas ou encerra). */
 
 let menuTimer = null;
+let menuBotao = null;   // quem abriu o menu: recebe o foco de volta
 
 function abrirSeletorDieta(botao) {
-  const raiz = $('#menu-dieta');
-  const painel = $('#menu-dieta-painel');
   const data = estado.data;
   const atual = dietaDoDia(data);
   const ordem = { ativo: 0, agendado: 1, rascunho: 2, encerrado: 3 };
@@ -1754,14 +1753,23 @@ function abrirSeletorDieta(botao) {
       <span class="menu-check" aria-hidden="true">${ic(P.check, 18, 2.8)}</span>
       <span class="menu-texto"><span class="menu-nome">${esc(d.name)}</span>
         <span class="menu-sub num">${subPlano(d)}</span></span></button>`).join('');
-  painel.innerHTML = `
+  abrirMenu(botao, 'Escolher dieta', `
     <p class="menu-titulo" role="presentation">Planos · só um vale por vez</p>
     <div class="menu-lista" role="none">${itens}</div>
     <div class="menu-acoes" role="none">
       ${atual ? `<button type="button" class="menu-item" role="menuitem" data-acao="menu-resultado" data-id="${atual.id}"><span class="menu-texto"><span class="menu-nome">Resultado de ${esc(atual.name)}</span></span>${ic(P.bandeira, 18, 2)}</button>` : ''}
       <button type="button" class="menu-item" role="menuitem" data-acao="menu-nova-dieta"><span class="menu-texto"><span class="menu-nome">Novo plano</span></span>${ic(P.mais, 18, 2.2)}</button>
-    </div>`;
+    </div>`);
+}
 
+/** Menu ancorado em um botão. curto: só opções de uma linha, alinhado pela direita do botão. */
+function abrirMenu(botao, rotulo, html, { curto = false } = {}) {
+  const raiz = $('#menu-dieta');
+  const painel = $('#menu-dieta-painel');
+  menuBotao = botao;
+  painel.setAttribute('aria-label', rotulo);
+  painel.classList.toggle('is-curto', curto);
+  painel.innerHTML = html;
   clearTimeout(menuTimer);
   raiz.hidden = false;
   // Abre para baixo do botão; sem espaço, para cima. A origem da escala fica no botão.
@@ -1770,12 +1778,12 @@ function abrirSeletorDieta(botao) {
   const abaixo = innerHeight - r.bottom - 24;
   const acima = r.top - 24;
   const sobe = painel.offsetHeight > abaixo && acima > abaixo;
-  const esq = Math.max(12, Math.min(r.left, innerWidth - painel.offsetWidth - 12));
+  const esq = Math.max(12, Math.min(curto ? r.right - painel.offsetWidth : r.left, innerWidth - painel.offsetWidth - 12));
   painel.style.left = `${esq}px`;
   painel.style.top = sobe ? 'auto' : `${r.bottom + 8}px`;
   painel.style.bottom = sobe ? `${innerHeight - r.top + 8}px` : 'auto';
   painel.style.maxHeight = `${Math.max(180, sobe ? acima : abaixo)}px`;
-  painel.style.transformOrigin = `${r.left + 28 - esq}px ${sobe ? '100%' : '0'}`;
+  painel.style.transformOrigin = `${(curto ? r.right - 28 : r.left + 28) - esq}px ${sobe ? '100%' : '0'}`;
   painel.getBoundingClientRect();   // parte do estado fechado
   raiz.classList.add('is-aberto');
   botao.setAttribute('aria-expanded', 'true');
@@ -1792,7 +1800,8 @@ function fecharSeletorDieta({ focar = true } = {}) {
   const raiz = $('#menu-dieta');
   raiz.classList.remove('is-aberto');
   $('#palco').inert = !!sheetAtual;
-  const b = $('#hoje [data-acao="seletor-abrir"]');
+  // A tela pode ter sido refeita com o menu aberto: aí vale o botão novo.
+  const b = menuBotao && (menuBotao.isConnected ? menuBotao : $(`.view:not([hidden]) [data-acao="${menuBotao.dataset.acao}"]`));
   if (b) { b.setAttribute('aria-expanded', 'false'); if (focar) b.focus({ preventScroll: true }); }
   clearTimeout(menuTimer);
   menuTimer = setTimeout(() => { if (!seletorAberto()) raiz.hidden = true; }, 220);
@@ -4880,10 +4889,11 @@ function renderEvolucao() {
   })[comRitmo.status.codigo] : ['', ''];
   graficos.clear();
   el.innerHTML = `
-    <header class="cabecalho"><p class="sobretitulo num">${diaMes(c.inicio)} – ${diaMes(hoje)} · ${total + 1} ${total ? 'dias' : 'dia'}</p>
-      <h1 class="titulo">Evolução</h1></header>
     <div class="evo-periodo">
-      <div class="evo-seg">${segmentadoHTML({ acao: 'evo-periodo', opcoes: PERIODOS_NOMES, sel: estado.evoPeriodo, rotulo: 'Período dos gráficos' })}</div>
+      <header class="cabecalho"><p class="sobretitulo num">${diaMes(c.inicio)} – ${diaMes(hoje)} · ${total + 1} ${total ? 'dias' : 'dia'}</p>
+        <h1 class="titulo">Evolução</h1></header>
+      <button type="button" class="evo-filtro num press" data-acao="evo-periodo-abrir" aria-haspopup="menu" aria-expanded="false" aria-label="${rotuloPeriodo()}">
+        <span>${PERIODOS_NOMES[estado.evoPeriodo]}</span>${ic(P.trocar, 16, 2.4)}</button>
       <div id="evo-graficos" class="evo-lista">${graficosPeriodoHTML()}</div>
     </div>
     <h2 class="titulo-grupo">Desde o início</h2>
@@ -4898,11 +4908,22 @@ function renderEvolucao() {
     ${medidasEvolucaoHTML()}`;
 }
 
-/** Troca o período sem refazer a tela: o seletor desliza e as curvas novas aparecem. */
-function mudarPeriodo(i, seg) {
+const rotuloPeriodo = () => `Período dos gráficos: ${PERIODOS_NOMES[estado.evoPeriodo]}`;
+
+function abrirPeriodos(botao) {
+  abrirMenu(botao, 'Período dos gráficos', `<div class="menu-lista" role="none">${PERIODOS_NOMES.map((nome, i) => `
+    <button type="button" class="menu-item" role="menuitemradio" aria-checked="${i === estado.evoPeriodo}" data-acao="evo-periodo" data-i="${i}">
+      <span class="menu-check" aria-hidden="true">${ic(P.check, 18, 2.8)}</span><span class="menu-texto"><span class="menu-nome num">${nome}</span></span></button>`).join('')}</div>`, { curto: true });
+}
+
+/** Troca o período sem refazer a tela: muda o texto do filtro e as curvas novas aparecem. */
+function mudarPeriodo(i) {
+  fecharSeletorDieta();
   if (i === estado.evoPeriodo) return;
   estado.evoPeriodo = i;
-  moverSegmentado(seg, i);
+  const filtro = $('.evo-filtro');
+  filtro.firstElementChild.textContent = PERIODOS_NOMES[i];
+  filtro.setAttribute('aria-label', rotuloPeriodo());
   vibrar(5);
   const alvo = $('#evo-graficos');
   alvo.innerHTML = graficosPeriodoHTML();
@@ -6972,7 +6993,8 @@ const ACOES = {
     renderPlanoCorpo(true);
   },
   'aplicar-meta': () => aplicarMeta(),
-  'evo-periodo': (el) => mudarPeriodo(Number(el.dataset.i), el.closest('.segmentado')),
+  'evo-periodo-abrir': (el) => abrirPeriodos(el),
+  'evo-periodo': (el) => mudarPeriodo(Number(el.dataset.i)),
   'gordura-registrar': () => registrarGordura(),
 
   editar: (el) => abrirEditor(EDITORES[el.dataset.ed](el.dataset.id, el.dataset.plano)),

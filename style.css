@@ -215,7 +215,6 @@
   --graf-cursor: rgba(28, 28, 30, 0.32);
   --graf-dica: #F1F0F6;
   --sombra-ponto: 0 1px 4px rgba(23, 20, 31, 0.28);
-  --seg-vidro: rgba(228, 226, 238, 0.78);
 
   /* Movimento */
   --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
@@ -351,7 +350,6 @@
     --ficha: #24222B;
     --ficha-escolhida: #302A52;
     --seg-ativo: #514D5E;
-    --seg-vidro: rgba(46, 43, 56, 0.78);
 
     --graf-peso: #8F8DF5;
     --graf-peso-claro: #5F5A92;
@@ -1574,9 +1572,15 @@ body.com-sheet #palco { transform: translateY(12px) scale(0.92); border-radius: 
 
 /* 6k. Evolução */
 .evo-periodo, .evo-lista { display: flex; flex-direction: column; gap: 12px; }
-/* O período fica à mão enquanto se percorre os gráficos dele */
-.evo-seg { position: sticky; top: calc(max(8px, env(safe-area-inset-top)) + var(--nav-linha) + 8px); z-index: 4; border-radius: 22px; }
-.evo-seg .segmentado { background: var(--seg-vidro); -webkit-backdrop-filter: blur(20px) saturate(180%); backdrop-filter: blur(20px) saturate(180%); }
+/* O filtro é só texto, na linha do título; rolando, para na barra compacta e sai com o último gráfico do período */
+.evo-filtro {
+  position: sticky; top: max(8px, env(safe-area-inset-top)); z-index: 6;
+  align-self: flex-end; height: var(--nav-linha); margin: -54px -4px 0 0; padding: 0 8px;
+  display: inline-flex; align-items: center; gap: 3px;
+  font-size: 16px; font-weight: 650; letter-spacing: -0.01em; color: var(--violeta-texto);
+}
+.evo-filtro svg { flex: none; }
+.evo-filtro:active, .evo-filtro[aria-expanded="true"] { opacity: 0.55; }
 .evo-lista > .titulo-grupo { margin-bottom: -4px; }
 .graf { gap: 14px; }
 .graf-topo { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; min-height: 56px; transition: opacity 140ms ease; }
@@ -1767,6 +1771,8 @@ body.com-sheet #palco { transform: translateY(12px) scale(0.92); border-radius: 
 }
 #menu-dieta.is-aberto .menu-fundo { opacity: 1; }
 #menu-dieta.is-aberto .menu-painel { opacity: 1; transform: none; transition: transform 280ms var(--ease-drawer), opacity 160ms var(--ease-out); }
+.menu-painel.is-curto { width: 188px; }
+.is-curto .menu-item { min-height: 44px; }
 .menu-titulo { flex: none; margin: 0; padding: 8px 12px 6px 40px; font-size: 12px; font-weight: 700; letter-spacing: 0.01em; color: var(--texto-2); }
 .menu-lista { min-height: 0; overflow-y: auto; overscroll-behavior: contain; display: flex; flex-direction: column; }
 .menu-acoes { flex: none; margin-top: 6px; padding-top: 6px; border-top: 1px solid var(--menu-linha); }
