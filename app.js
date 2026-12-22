@@ -373,7 +373,8 @@ async function processarFila() {
     console.warn('Sincronização falhou, tentando de novo em breve', e);
     erroSync = true;
     clearTimeout(retryTimer);
-    retryTimer = setTimeout(sincronizar, 15000);
+    // Em segundo plano não insiste: a volta do app já sincroniza (visibilitychange).
+    if (!document.hidden) retryTimer = setTimeout(sincronizar, 15000);
   } finally {
     sincronizando = false;
     atualizarSync();
@@ -1986,10 +1987,17 @@ function ajustarMarcas(raiz = $('#hoje .lt')) {
   $$('.lt-marca', raiz).forEach((x) => x.classList.toggle('is-coberta', Math.abs(Number(x.dataset.m) - m) < 13));
 }
 
+let relogioTimer = null;
+/** O relógio da linha do agora só existe com o app na tela. */
+function ligarRelogio() {
+  clearInterval(relogioTimer);
+  relogioTimer = document.hidden ? null : setInterval(moverAgora, 30000);
+}
+
 /** A cada meio minuto a linha do agora anda (sem redesenhar a tela). */
 function moverAgora() {
   const ag = $('#hoje .lt-agora');
-  if (!ag || document.hidden || lt.arrastando || estado.tela !== 'hoje') return;
+  if (!ag || lt.arrastando || estado.tela !== 'hoje') return;
   const hora = R.horaSP();
   if (ag.firstChild.textContent === hora) return;
   ag.style.setProperty('--m', R.minutos(hora));
@@ -2232,7 +2240,7 @@ function ligarLinhaTempo() {
   document.addEventListener('pointerup', (e) => { if (g && e.pointerId === g.id) largar(false); });
   document.addEventListener('pointercancel', (e) => { if (g && e.pointerId === g.id) largar(true); });
   document.addEventListener('click', (e) => { if (bloquear) { bloquear = false; e.stopPropagation(); e.preventDefault(); } }, true);
-  setInterval(moverAgora, 30000);
+  ligarRelogio();
 }
 
 /* ---------- Pasta de refeições próximas ----------
@@ -7166,11 +7174,18 @@ function ligarEventos() {
   });
 
   // Conexão: reenvia a fila quando volta e quando o app volta para a frente.
-  window.addEventListener('online', () => sincronizar({ forcar: true }));
+  window.addEventListener('online', () => { if (!document.hidden) sincronizar({ forcar: true }); });
   window.addEventListener('offline', atualizarSync);
   let diaAoAbrir = R.hojeSP();
   document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState !== 'visible') return;
+    ligarRelogio();
+    if (document.hidden) {
+      // Escondido, o app fica parado: sem relógio, sem novas tentativas de envio e sem câmera.
+      // Um envio que já começou termina, para não perder o que foi registrado.
+      clearTimeout(retryTimer);
+      fecharLeitor(null);
+      return;
+    }
     const hoje = R.hojeSP();
     if (estado.tela === 'hoje' && (estado.data === diaAoAbrir || R.diasEntre(estado.data, hoje) > 6)) estado.data = hoje;
     diaAoAbrir = hoje;
