@@ -484,3 +484,33 @@ test('foto: macros que não batem com as calorias passam com aviso', () => {
   assert.equal(r.itens.length, 1);
   assert.deepEqual(r.avisos, ['Cerveja']);
 });
+
+test('foto: o exemplo do próprio prompt passa no leitor, com qualquer nome de refeição', () => {
+  for (const nome of ['Almoço', 'Lanche "da tarde" \\ 2']) {
+    const p = R.promptFoto(nome);
+    const r = R.lerRespostaFoto(p.slice(p.indexOf('```json'), p.lastIndexOf('```') + 3));
+    assert.equal(r.erro, undefined);
+    assert.deepEqual(r.itens.map((x) => [x.nome, x.grams, x.kcal_100g]), [['Arroz branco cozido', 150, 130]]);
+    assert.deepEqual(r.avisos, []);
+    assert.match(R.lerRespostaFoto(p).erro, /próprio prompt/);
+  }
+});
+
+test('foto: entende a resposta que trocou nomes, agrupou campos ou pôs unidade', () => {
+  const padrao = R.lerRespostaFoto(resposta(ARROZ)).itens;
+  const igual = (t) => { const r = R.lerRespostaFoto(t); assert.equal(r.erro, undefined, r.erro); assert.deepEqual(r.itens, padrao); };
+  igual(JSON.stringify({ meal: { items: [{ name: ARROZ.nome, quantity: '150 g', calories: '195 kcal', macros: { protein_g: 3.8, carbs_g: 42.3, fat_g: 0.4 } }] } }));
+  igual(JSON.stringify({ analise: { itens: [{ alimento: ARROZ.nome, porcao: 'cerca de 150 g (1 concha)', kcal: '190-200', 'Proteínas (g)': '3,8 g', 'Carboidratos (g)': '42,3', 'Gorduras totais (g)': 0.4 }] } }));
+  igual(`Segue [estimativa] para {refeição}:\n${JSON.stringify([ARROZ])}`);
+  igual(JSON.stringify({ alimentos: [ARROZ, { ...ARROZ, nome: 'Total' }] }));
+  igual(`${JSON.stringify(ARROZ)}`);
+});
+
+test('foto: entende a resposta em tabela, com barras ou copiada com tabulação', () => {
+  const linhas = [['Alimento', 'Quantidade (g)', 'Calorias (kcal)', 'Proteínas (g)', 'Carboidratos (g)', 'Gorduras (g)'],
+    ['Arroz branco cozido', '150', '195', '3,8', '42,3', '0,4'], ['**Total**', '150', '195', '3,8', '42,3', '0,4']];
+  const barras = `Aqui está:\n\n| ${linhas[0].join(' | ')} |\n|---|---:|---:|---:|---:|---:|\n${linhas.slice(1).map((l) => `| ${l.join(' | ')} |`).join('\n')}\n\nQuer ajustar algo?`;
+  const tabs = linhas.map((l) => l.join('\t')).join('\n');
+  const padrao = R.lerRespostaFoto(resposta(ARROZ)).itens;
+  for (const t of [barras, tabs]) { const r = R.lerRespostaFoto(t); assert.equal(r.erro, undefined, r.erro); assert.deepEqual(r.itens, padrao); }
+});

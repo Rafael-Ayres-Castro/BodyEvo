@@ -963,8 +963,11 @@ body.com-sheet #palco { transform: translateY(12px) scale(0.92); border-radius: 
 .lt-cartao.is-segurando { transform: scale(0.97); transition: transform 360ms var(--ease-out); }
 .lt-item.is-arrastando { z-index: 5; will-change: transform; }
 .lt-item.is-pousando { z-index: 5; }
-.lt-item.is-arrastando .lt-cartao { transform: scale(1.03); background: var(--cartao); box-shadow: var(--sombra-no-ar); }
+.lt-item.is-arrastando .lt-cartao, .pasta-itens > .is-arrastando .lt-cartao { transform: scale(1.03); background: var(--cartao); box-shadow: var(--sombra-no-ar); }
 .lt-item.is-arrastando .lt-hora { color: var(--violeta-texto); }
+.pasta-itens > .is-arrastando { position: relative; z-index: 1; }
+/* Tirado da pasta: solto na tela, acima dela, até pousar na linha do tempo */
+.lt-voo { position: fixed; top: 0; z-index: 31; pointer-events: none; -webkit-user-select: none; user-select: none; }
 .lt.tem-arraste .lt-item:not(.is-arrastando) { opacity: 0.55; }
 .lt .lt-item { transition: opacity 200ms ease; }
 .lt-guia { left: 0; right: 0; z-index: 4; height: 0; display: flex; align-items: center; pointer-events: none; }
@@ -1002,8 +1005,9 @@ body.com-sheet #palco { transform: translateY(12px) scale(0.92); border-radius: 
 }
 .pasta-topo { padding: 0 6px 12px; text-align: center; }
 .pasta-topo h2 { font-size: 17px; font-weight: 700; letter-spacing: -0.015em; }
+.pasta-topo p { margin-top: 2px; font-size: 12px; font-weight: 550; color: var(--texto-2); letter-spacing: 0.01em; }
 .pasta-itens { display: flex; flex-direction: column; gap: 10px; }
-.pasta-itens > li { display: flex; flex-direction: column; }
+.pasta-itens > li { display: flex; flex-direction: column; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
 .pasta-hora { align-self: flex-start; height: 36px; padding: 0 12px; display: inline-flex; align-items: center; gap: 5px; font-size: 13px; font-weight: 650; color: var(--violeta-texto); }
 
 /* Aba Plano */
@@ -1369,6 +1373,7 @@ body.com-sheet #palco { transform: translateY(12px) scale(0.92); border-radius: 
 .tr-share { font-size: 13px; font-weight: 650; color: var(--texto-2); padding-bottom: 4px; }
 .itens-titulo { display: flex; align-items: baseline; justify-content: space-between; margin: 8px 4px 0; }
 .itens-titulo h2 { font-size: 15px; font-weight: 750; }
+.apagar-todos { flex: none; white-space: nowrap; font-size: 13px; font-weight: 700; color: var(--alerta); }
 .itens { background: var(--cartao); border-radius: var(--r-24); padding: 2px 0; box-shadow: var(--sombra-leve); overflow: hidden; }
 .item-wrap { position: relative; overflow: hidden; }
 .item-wrap + .item-wrap .item-linha { border-top: 1px solid var(--linha); }
@@ -1600,6 +1605,10 @@ body.com-sheet #palco { transform: translateY(12px) scale(0.92); border-radius: 
 .graf-rot { position: absolute; transform: translateX(-50%); font-size: 11px; line-height: 14px; font-weight: 700; color: var(--texto-3); white-space: nowrap; transition: opacity 140ms ease; }
 .graf-plot.is-lendo .graf-rot { opacity: 0.35; }
 
+/* Interruptor invisível sob o dedo: é ele que dá o toque do iPhone (ligarToqueIOS em app.js) */
+.graf-toque { position: absolute; inset: 0; z-index: 3; overflow: hidden; contain: strict; touch-action: pan-y; }
+.graf-toque input { -webkit-appearance: none; appearance: none; position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; touch-action: pan-y; }
+
 /* Só existem durante o toque: linha de referência, ponto na curva e leitura */
 .graf-cursor { position: absolute; left: -0.75px; top: 0; bottom: 0; width: 1.5px; border-radius: 1px; background: var(--graf-cursor); opacity: 0; transition: opacity 160ms ease; pointer-events: none; }
 .graf-ponto { position: absolute; left: -7px; top: -7px; width: 14px; height: 14px; opacity: 0; transition: opacity 160ms ease; pointer-events: none; }
@@ -1637,7 +1646,7 @@ body.com-sheet #palco { transform: translateY(12px) scale(0.92); border-radius: 
 .subtitulo-medidas.gord { padding-top: 12px; }
 .subtitulo-medidas.gord h3 { color: var(--kcal-titulo); }
 .subtitulo-medidas span { font-size: 11px; font-weight: 650; color: var(--texto-2); letter-spacing: 0.01em; }
-.linha-spark { display: flex; align-items: center; gap: 12px; padding: 9px 0; touch-action: pan-y; cursor: crosshair; }
+.linha-spark { position: relative; display: flex; align-items: center; gap: 12px; padding: 9px 0; touch-action: pan-y; cursor: crosshair; }
 .spark { position: relative; flex: none; height: 28px; }
 .spark svg { display: block; }
 .linha-spark + .linha-spark { border-top: 1px solid var(--linha); }
@@ -1791,11 +1800,8 @@ body.com-sheet #palco { transform: translateY(12px) scale(0.92); border-radius: 
 .seletor-vazio .cl-sub { font-size: 12px; }
 
 /* Refeição prevista: os itens ficam como planejados e a pergunta embaixo */
-.item-linha.is-prevista { touch-action: auto; }
-.item-linha.is-prevista .il-nome, .item-linha.is-prevista .il-kcal { color: var(--texto-4); }
 .conferir { gap: 12px; box-shadow: var(--sombra-cartao); }
 .conferir-topo { display: flex; flex-direction: column; gap: 4px; }
-.conferir .btn-claro { height: 52px; border-radius: 26px; font-size: 15px; }
 
 /* Lista de dietas */
 .vazio-dieta { align-items: flex-start; gap: 10px; }
@@ -1824,6 +1830,7 @@ body.com-sheet #palco { transform: translateY(12px) scale(0.92); border-radius: 
   height: 36px; padding: 0 14px 0 10px; border-radius: 18px; display: inline-flex; align-items: center; gap: 4px;
   background: var(--violeta-fundo); color: var(--violeta-forte); font-size: 13px; font-weight: 750;
 }
+.dr-acoes .apagar-todos { height: 36px; }
 .dr-tirar-ref { height: 36px; margin-left: auto; font-size: 13px; font-weight: 650; color: var(--texto-2); }
 .dr-fora { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 0 4px; }
 .dr-fora .li-sub { width: 100%; }
@@ -1861,7 +1868,7 @@ body.com-sheet #palco { transform: translateY(12px) scale(0.92); border-radius: 
 @keyframes surgir { from { opacity: 0; transform: translateY(10px); } }
 
 @media (prefers-reduced-motion: reduce) {
-  .lt-cartao.is-segurando, .lt-cartao:has(.lt-corpo:active), .lt-item.is-arrastando .lt-cartao, .item-linha.is-segurando { transform: none; }
+  .lt-cartao.is-segurando, .lt-cartao:has(.lt-corpo:active), .lt-item.is-arrastando .lt-cartao, .pasta-itens > .is-arrastando .lt-cartao, .item-linha.is-segurando { transform: none; }
   .nr-item.entrou, .lt-cartao.entrou { animation-name: aparecer; }
   .painel { transition: opacity 200ms ease, visibility 0s linear 200ms; transform: none; opacity: 0; }
   .painel.is-aberto { opacity: 1; transition: opacity 200ms ease, visibility 0s; }

@@ -520,77 +520,203 @@ function rotinaDia(data, hora, visto, log, pedido) {
   return null;
 }
 
-/* ---------- Registro por foto: a resposta da IA ---------- */
+/* ---------- Registro por foto: o pedido e a resposta da IA ---------- */
 
-/** "150", "150 g", "1.250,5" ou 150 → número; o que não for número vira null. */
+const MARCA_PROMPT = 'PEDIDO DO BODYEVO';
+
+/** O texto que vai para a IA junto com a foto. O exemplo tem de passar em lerRespostaFoto (há teste). */
+function promptFoto(refeicao) {
+  const nome = JSON.stringify(String(refeicao || 'Refeição'));
+  return `${MARCA_PROMPT}
+Olhe a foto que enviei e estime o que há para comer e beber nela. Refeição: ${nome}.
+
+Um aplicativo vai ler a sua resposta, então ela precisa ter sempre o mesmo formato: um único bloco de código JSON, sem nenhum texto antes ou depois, sem tabela, sem comentários e sem perguntas.
+
+Siga este modelo, trocando só os valores e repetindo o item para cada alimento:
+
+\`\`\`json
+{
+  "refeicao": ${nome},
+  "alimentos": [
+    {
+      "nome": "Arroz branco cozido",
+      "quantidade_g": 150,
+      "calorias": 195,
+      "proteinas_g": 3.8,
+      "carboidratos_g": 42.3,
+      "gorduras_g": 0.4
+    }
+  ]
+}
+\`\`\`
+
+Regras:
+1. Use exatamente esses nomes de campo, em português, sem acento. Não crie, traduza, agrupe nem remova campos.
+2. Os seis campos são obrigatórios em todos os itens. Se não tiver certeza, dê a sua melhor estimativa. Nunca use null, texto ou faixa como "100-150".
+3. Só números, com ponto decimal e sem unidade: 150, e não "150 g".
+4. "quantidade_g" é o peso em gramas do que aparece na foto, já pronto (para líquidos, use ml como g).
+5. Calorias e macros são da quantidade estimada, não de 100 g. As calorias devem ficar perto de 4 x proteínas + 4 x carboidratos + 9 x gorduras.
+6. Um item por alimento: separe arroz, feijão e carne. Inclua óleo, molhos e bebidas com calorias. Não inclua uma linha de total.
+7. Se não houver comida na foto, responda só {"erro": "o motivo"}.`;
+}
+
+/** "150", "150 g", "cerca de 150 g (1 concha)", "100-150", "1.250,5" ou 150 → número; sem número, null. */
 function numeroDaResposta(x) {
   if (typeof x === 'number') return Number.isFinite(x) ? x : null;
   if (typeof x !== 'string') return null;
-  const m = x.trim().match(/^[~≈]?\s*(-?\d[\d.,]*)\s*[a-zµ%]*\.?$/i);
-  if (!m) return null;
-  let t = m[1];
-  if (t.includes(',')) t = t.replace(/\./g, '').replace(',', '.');
-  const n = Number(t);
-  return Number.isFinite(n) ? n : null;
+  const ler = (s) => {
+    let t = s;
+    if (t.includes(',')) t = t.replace(/\./g, '').replace(',', '.');
+    const n = Number(t);
+    return Number.isFinite(n) ? n : null;
+  };
+  const t = x.replace(/\*/g, '').replace(/\([^)]*\)/g, ' ').trim();
+  const N = '\\d[\\d.,]*';
+  const U = '\\s*(?:g|gr|gramas?|ml|kcal|cal|calorias)?';
+  const antes = '^(?:[~≈±]|aprox(?:\\.|imadamente)?|cerca de|por volta de)?\\s*';
+  const faixa = t.match(new RegExp(`${antes}(${N})${U}\\s*(?:-|–|—|a|até)\\s*(${N})${U}\\.?$`, 'i'));
+  if (faixa) {
+    const a = ler(faixa[1]); const b = ler(faixa[2]);
+    return a === null || b === null ? null : (a + b) / 2;
+  }
+  const um = t.match(new RegExp(`${antes}(-?${N})${U}\\.?$`, 'i'));
+  return um ? ler(um[1]) : null;
 }
 
-/** Primeiro bloco { … } ou [ … ] completo do texto (ignora chaves dentro de aspas). */
-function blocoJSON(texto) {
-  const ini = texto.search(/[{[]/);
-  if (ini < 0) return { achou: false };
-  let nivel = 0; let aspas = false;
-  for (let i = ini; i < texto.length; i++) {
-    const c = texto[i];
-    if (aspas) { if (c === '\\') i++; else if (c === '"') aspas = false; continue; }
-    if (c === '"') aspas = true;
-    else if (c === '{' || c === '[') nivel++;
-    else if (c === '}' || c === ']') { nivel--; if (!nivel) return { achou: true, json: texto.slice(ini, i + 1) }; }
+/** Blocos { … } ou [ … ] completos do texto, em ordem (ignora chaves dentro de aspas). */
+function blocosJSON(texto) {
+  const blocos = [];
+  let aberto = false;
+  for (let ini = 0; ini < texto.length; ini++) {
+    if (texto[ini] !== '{' && texto[ini] !== '[') continue;
+    let nivel = 0; let aspas = false; let fim = -1;
+    for (let i = ini; i < texto.length && fim < 0; i++) {
+      const c = texto[i];
+      if (aspas) { if (c === '\\') i++; else if (c === '"') aspas = false; continue; }
+      if (c === '"') aspas = true;
+      else if (c === '{' || c === '[') nivel++;
+      else if ((c === '}' || c === ']') && --nivel === 0) fim = i;
+    }
+    if (fim < 0) { aberto = true; break; }
+    blocos.push(texto.slice(ini, fim + 1));
+    ini = fim;
   }
-  return { achou: true, json: null };
+  return { blocos, aberto };
 }
 
 const CAMPOS_FOTO = [
-  { k: 'grams', nomes: ['quantidade_g', 'quantidade', 'gramas', 'peso_g'], falta: 'a quantidade em gramas (quantidade_g)' },
-  { k: 'kcal', nomes: ['calorias', 'kcal', 'calorias_kcal'], falta: 'as calorias (calorias)' },
-  { k: 'p', nomes: ['proteinas_g', 'proteina_g', 'proteinas', 'proteina'], falta: 'as proteínas (proteinas_g)' },
-  { k: 'c', nomes: ['carboidratos_g', 'carboidrato_g', 'carboidratos', 'carboidrato'], falta: 'os carboidratos (carboidratos_g)' },
-  { k: 'g', nomes: ['gorduras_g', 'gordura_g', 'gorduras', 'gordura'], falta: 'as gorduras (gorduras_g)' },
+  { k: 'grams', nomes: ['quantidade', 'gramas', 'peso', 'porcao', 'qtd', 'qtde', 'quantity', 'weight', 'grams', 'amount', 'portion', 'serving'], falta: 'a quantidade em gramas (quantidade_g)' },
+  { k: 'kcal', nomes: ['calorias', 'kcal', 'caloria', 'energia', 'valor energetico', 'calories', 'energy'], falta: 'as calorias (calorias)' },
+  { k: 'p', nomes: ['proteinas', 'proteina', 'prot', 'protein', 'proteins', 'p'], falta: 'as proteínas (proteinas_g)' },
+  { k: 'c', nomes: ['carboidratos', 'carboidrato', 'carbo', 'carbos', 'carb', 'carbs', 'carbohydrates', 'carbohydrate', 'c'], falta: 'os carboidratos (carboidratos_g)' },
+  { k: 'g', nomes: ['gorduras', 'gordura', 'gorduras totais', 'gordura total', 'gord', 'lipidios', 'fat', 'fats', 'g'], falta: 'as gorduras (gorduras_g)' },
 ];
+const NOMES_ALIMENTO = ['nome', 'alimento', 'item', 'descricao', 'name', 'food'];
+const NOMES_LISTA = ['alimentos', 'itens', 'items', 'foods', 'ingredientes', 'componentes', 'refeicao', 'meal'];
+const objetoSimples = (x) => !!x && typeof x === 'object' && !Array.isArray(x);
+
+/** "Proteínas (g)", "proteinas_g" e "proteinG" → "proteinas": o campo sem acento e sem unidade. */
+function nomeDoCampo(chave) {
+  const t = String(chave).replace(/\*/g, '').replace(/([a-z])([A-Z])/g, '$1 $2').normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase().replace(/[^a-z]+/g, ' ').trim();
+  const curto = t.replace(/ (?:em )?(?:g|gr|gramas|grams|ml|kcal|estimadas?|estimados?|aprox)(?= |$)/g, '').trim();
+  return curto || t;
+}
+
+/** Campos de um alimento pelo nome padronizado; grupos como "macros": { … } entram no mesmo nível. */
+function camposDoItem(a) {
+  const campos = {};
+  Object.entries(a).forEach(([k, v]) => {
+    if (objetoSimples(v)) Object.entries(camposDoItem(v)).forEach(([kk, vv]) => { if (!(kk in campos)) campos[kk] = vv; });
+    else if (v !== undefined && v !== null && v !== '') campos[nomeDoCampo(k)] = { v, k };
+  });
+  return campos;
+}
+
+/** A lista de alimentos dentro da resposta, mesmo com outro nome ou dentro de outro objeto. */
+function acharAlimentos(o, nivel = 0) {
+  if (Array.isArray(o)) return o;
+  if (!objetoSimples(o) || nivel > 3) return null;
+  const entradas = Object.entries(o);
+  for (const nome of NOMES_LISTA) {
+    const e = entradas.find(([k]) => nomeDoCampo(k) === nome);
+    const lista = e && (Array.isArray(e[1]) || objetoSimples(e[1])) ? acharAlimentos(e[1], nivel + 1) : null;
+    if (lista) return lista;
+  }
+  for (const [, v] of entradas) {
+    const lista = Array.isArray(v) ? (v.some(objetoSimples) ? v : null) : acharAlimentos(v, nivel + 1);
+    if (lista) return lista;
+  }
+  return null;
+}
+
+/** Tabela da resposta (com | ou com tabulação, como sai ao copiar do ChatGPT) → lista de alimentos. */
+function alimentosDaTabela(texto) {
+  const linhas = texto.split(/\r?\n/).map((l) => (l.includes('|') ? l.trim().replace(/^\||\|$/g, '').split('|') : l.split('\t')).map((c) => c.replace(/\*/g, '').trim()));
+  const ini = linhas.findIndex((l) => {
+    const n = l.map(nomeDoCampo);
+    return n.some((x) => NOMES_ALIMENTO.includes(x)) && CAMPOS_FOTO.filter((c) => n.some((x) => c.nomes.includes(x))).length >= 3;
+  });
+  if (ini < 0) return null;
+  const lista = [];
+  for (const l of linhas.slice(ini + 1)) {
+    if (l.every((c) => /^[\s:-]*$/.test(c))) { if (l.length > 1) continue; break; }
+    if (l.length !== linhas[ini].length) break;
+    lista.push(Object.fromEntries(linhas[ini].map((k, i) => [k, l[i]])));
+  }
+  return lista.length ? lista : null;
+}
 
 /**
- * Lê a resposta da IA (formato do prompt do app) e valida antes de qualquer gravação.
+ * Lê a resposta da IA (formato de promptFoto) e valida antes de qualquer gravação. O padrão é o do
+ * prompt; o que as IAs costumam trocar (nome dos campos, unidade no número, tabela) também é entendido.
  * Devolve { itens, avisos } prontos para meal_entries (valores por 100 g) ou { erro } com o que corrigir.
  */
 function lerRespostaFoto(texto) {
-  const t = String(texto || '').replace(/[\u201C\u201D]/g, '"').replace(/\u00A0/g, ' ').trim();
+  const t = String(texto || '').replace(/[\u201C\u201D]/g, '"').replace(/[\u00A0\u202F]/g, ' ').replace(/[\u200B\uFEFF]/g, '').trim();
   if (!t) return { erro: 'Não há nada copiado. Copie a resposta da IA e toque em Colar resposta.' };
-  if (/Responda somente com um JSON/i.test(t)) return { erro: 'Isso é o próprio prompt. Envie-o com a foto para a IA e copie a resposta dela.' };
-  const bloco = blocoJSON(t);
-  if (!bloco.achou) return { erro: 'Não achei o JSON na resposta. Peça à IA para responder só com o JSON do prompt.' };
-  if (!bloco.json) return { erro: 'A resposta veio cortada. Copie o JSON inteiro, até a última chave.' };
-  let obj;
-  try { obj = JSON.parse(bloco.json.replace(/,(\s*[}\]])/g, '$1')); } catch (e) {
-    return { erro: 'O JSON da resposta tem um erro de formato. Peça à IA para enviar de novo, só com o JSON.' };
+  if (t.includes(MARCA_PROMPT) || /Responda somente com um JSON/i.test(t)) return { erro: 'Isso é o próprio prompt. Envie-o com a foto para a IA e copie a resposta dela.' };
+  const { blocos, aberto } = blocosJSON(t);
+  const objetos = [];
+  blocos.forEach((b) => { try { objetos.push(JSON.parse(b.replace(/,(\s*[}\]])/g, '$1'))); } catch (e) { /* não é JSON */ } });
+  const falha = objetos.find((o) => objetoSimples(o) && typeof o.erro === 'string' && o.erro.trim());
+  let lista = null;
+  for (const o of objetos) {
+    const l = acharAlimentos(o);
+    if (l && (!lista || l.length > lista.length)) lista = l;
   }
-  if (obj && typeof obj.erro === 'string' && obj.erro.trim()) return { erro: `A IA não conseguiu analisar a foto: ${obj.erro.trim().slice(0, 140)}` };
-  const lista = Array.isArray(obj) ? obj : obj.alimentos;
-  if (!Array.isArray(lista)) return { erro: 'A resposta não traz a lista "alimentos". Use o prompt do app para a IA seguir o formato.' };
+  // Alimentos soltos, um { … } por linha, sem a lista em volta.
+  if (!lista) {
+    const soltos = objetos.filter((o) => objetoSimples(o) && NOMES_ALIMENTO.some((n) => n in camposDoItem(o)));
+    if (soltos.length) lista = soltos;
+  }
+  if (!lista) lista = alimentosDaTabela(t);
+  if (!lista) {
+    if (falha) return { erro: `A IA não conseguiu analisar a foto: ${falha.erro.trim().slice(0, 140)}` };
+    if (objetos.length) return { erro: 'A resposta não traz a lista "alimentos". Use o prompt do app para a IA seguir o formato.' };
+    if (aberto) return { erro: 'A resposta veio cortada. Copie o JSON inteiro, até a última chave.' };
+    if (blocos.length) return { erro: 'O JSON da resposta tem um erro de formato. Peça à IA para enviar de novo, só com o JSON.' };
+    return { erro: 'Não achei o JSON na resposta. Confira se a foto foi junto e peça à IA para responder só com o JSON do prompt.' };
+  }
+  lista = lista.filter((a) => !objetoSimples(a) || !NOMES_ALIMENTO.some((n) => /^(sub)?tota(l|is)\b/i.test(String((camposDoItem(a)[n] || {}).v || '').trim())));
   if (!lista.length) return { erro: 'A lista de alimentos veio vazia. Tente outra foto ou peça uma nova análise.' };
   if (lista.length > 40) return { erro: 'A resposta tem alimentos demais (o limite é 40). Confira se ela é de uma refeição só.' };
 
   const itens = []; const avisos = [];
   for (let i = 0; i < lista.length; i++) {
     const a = lista[i];
-    if (!a || typeof a !== 'object') return { erro: `O item ${i + 1} da lista não é um alimento.` };
-    const nome = typeof a.nome === 'string' ? a.nome.trim().replace(/\s+/g, ' ').slice(0, 100) : '';
+    if (!objetoSimples(a)) return { erro: `O item ${i + 1} da lista não é um alimento.` };
+    const campos = camposDoItem(a);
+    const chaveNome = NOMES_ALIMENTO.find((n) => campos[n] && typeof campos[n].v === 'string' && campos[n].v.trim());
+    const nome = chaveNome ? campos[chaveNome].v.trim().replace(/\s+/g, ' ').slice(0, 100) : '';
     if (!nome) return { erro: `O item ${i + 1} está sem nome.` };
     const v = {};
     for (const campo of CAMPOS_FOTO) {
-      const chave = campo.nomes.find((n) => a[n] !== undefined && a[n] !== null && a[n] !== '');
-      if (!chave) return { erro: `${nome}: falta informar ${campo.falta}.` };
-      v[campo.k] = numeroDaResposta(a[chave]);
-      if (v[campo.k] === null) return { erro: `${nome}: "${chave}" precisa ser um número.` };
-      if (v[campo.k] < 0) return { erro: `${nome}: "${chave}" não pode ser negativo.` };
+      const achado = campo.nomes.map((n) => campos[n]).find(Boolean);
+      if (!achado) return { erro: `${nome}: falta informar ${campo.falta}.` };
+      v[campo.k] = numeroDaResposta(achado.v);
+      if (v[campo.k] === null) return { erro: `${nome}: "${achado.k}" precisa ser um número.` };
+      if (v[campo.k] < 0) return { erro: `${nome}: "${achado.k}" não pode ser negativo.` };
     }
     if (!(v.grams > 0) || v.grams > 5000) return { erro: `${nome}: a quantidade precisa ficar entre 1 e 5.000 g.` };
     if (v.kcal > v.grams * 9.5 + 5) return { erro: `${nome}: ${Math.round(v.kcal)} kcal não cabem em ${Math.round(v.grams)} g. Peça à IA para conferir.` };
@@ -696,7 +822,7 @@ function pratoPorCem(prato) {
 }
 
 const REGRAS = {
-  rotinaDia, gorduraRFM, pratoPorCem, lerRespostaFoto,
+  rotinaDia, gorduraRFM, pratoPorCem, promptFoto, lerRespostaFoto,
   escalaBonita, agruparSerie, maisPerto,
   horaDeMinutos, arredondarMinutos, agruparPorHorario, faixaDoDia,
   FUSO, diaNum, isoDeNum, somarDias, diasEntre, diaDaSemana, agoraSP, hojeSP, horaSP, minutos,

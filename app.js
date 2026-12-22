@@ -615,7 +615,6 @@ const estado = {
   tela: 'hoje',
   data: R.hojeSP(),     // dia escolhido no Hoje (tira dos últimos 7 dias)
   refeicao: null,       // { mealId, data } — tela Refeição
-  editandoItens: false,
   planoAba: 0,          // aba Plano: 0 Planos · 1 Semana
   semana: null,         // semana escolhida no Resumo da semana
   evoPeriodo: 1,        // PERIODOS: 0 7 dias · 1 30 dias · 2 90 dias · 3 tudo
@@ -1135,9 +1134,12 @@ function refeicoesNaDieta(d) {
 }
 function dietaPorId(id) { return cache.diets.find((d) => d.id === id) || null; }
 
-/** Itens de uma refeição na dieta (lista crua: { id, food_id, food_name, grams }). */
-function itensDaDieta(d, mealId) {
+/** Itens de uma refeição na dieta (lista crua: { id, food_id, food_name, grams }). Com `dia`, os
+    daquele dia: a refeição do plano mudada só ali fica em meals[].days[dia] e o plano não muda. */
+function itensDaDieta(d, mealId, dia = null) {
   const r = d && Array.isArray(d.meals) ? d.meals.find((m) => m.meal_type_id === mealId) : null;
+  const doDia = dia && r && r.days && r.days[dia];
+  if (Array.isArray(doDia)) return doDia;
   return r && Array.isArray(r.items) ? r.items : [];
 }
 
@@ -1150,7 +1152,7 @@ function itemDietaComValores(it) {
     kcal_100g: num(f.kcal_100g), protein_100g: num(f.protein_100g), carb_100g: num(f.carb_100g), fat_100g: num(f.fat_100g),
   };
 }
-const itensDietaValores = (d, mealId) => itensDaDieta(d, mealId).map(itemDietaComValores).filter(Boolean);
+const itensDietaValores = (d, mealId, dia = null) => itensDaDieta(d, mealId, dia).map(itemDietaComValores).filter(Boolean);
 
 
 function totaisDieta(d) {
@@ -1162,7 +1164,7 @@ function planoDaRefeicao(data, mealId) {
   const d = dietaDoDia(data);
   if (!d || !mealId || mealId === OUTROS) return null;
   if (itensDaRefeicao(data, mealId).length) return null;
-  const itens = itensDietaValores(d, mealId);
+  const itens = itensDietaValores(d, mealId, data);
   return itens.length ? { dieta: d, itens } : null;
 }
 
@@ -1187,6 +1189,34 @@ function mudarItensDieta(dietaId, mealId, fn) {
   if (!r) { r = { meal_type_id: mealId, items: [] }; meals.push(r); }
   r.items = fn(r.items);
   return salvarDieta(d, { meals });
+}
+
+/** Troca os itens da refeição do plano só num dia (itens = null volta ao plano). Devolve o desfazer. */
+function mudarDiaDoPlano(dietaId, mealId, dia, itens) {
+  const d = dietaPorId(dietaId);
+  const r = d && (d.meals || []).find((m) => m.meal_type_id === mealId);
+  if (!r) return () => {};
+  const antes = (r.days && r.days[dia]) || null;
+  const limite = R.somarDias(R.hojeSP(), -120);   // dias antigos saem para a linha não crescer sem fim
+  const days = Object.fromEntries(Object.entries(r.days || {}).filter(([k]) => k !== dia && k >= limite));
+  if (itens) days[dia] = itens;
+  const { days: _, ...resto } = r;
+  const novo = Object.keys(days).length ? { ...resto, days } : resto;
+  salvarDieta(d, { meals: d.meals.map((m) => (m === r ? novo : m)) });
+  return () => { mudarDiaDoPlano(dietaId, mealId, dia, antes); };
+}
+
+/** Apagou os alimentos da refeição: ela fica vazia nesse dia, em vez de voltar a mostrar o plano. */
+function deixarVazia(data, mealId) {
+  const plano = planoDaRefeicao(data, mealId);
+  return plano ? mudarDiaDoPlano(plano.dieta.id, mealId, data, []) : () => {};
+}
+
+/** O plano original de uma refeição que foi mudada só nesse dia (null se não foi). */
+function planoMudadoNoDia(data, mealId) {
+  const d = dietaDoDia(data);
+  const r = d && (d.meals || []).find((m) => m.meal_type_id === mealId);
+  return r && r.days && Array.isArray(r.days[data]) && itensDietaValores(d, mealId).length ? d : null;
 }
 
 /** Último dia (até hoje) em que a refeição teve alimentos registrados. */
@@ -1846,7 +1876,8 @@ function mola(el, { de, v = 0, amort = 1, resp = 0.35, eps = 0.3 }, quadro) {
 /* ---------- Linha do tempo das refeições (vertical) ----------
    Uma escala de horas, com cada refeição no seu horário: registrada (horário real), prevista
    pelo plano ou vazia (horário da refeição). Tocar abre. Segurar levanta o cartão: arrastar muda
-   o horário, soltar sem mover abre o menu. Refeições próximas demais viram uma pasta. */
+   o horário, soltar sem mover abre o menu. Refeições próximas demais viram uma pasta; dentro dela
+   o gesto é o mesmo e puxar o cartão tira a refeição do grupo. */
 
 const LT_PPM = 68 / 60;           // 1 hora = 68 px (--lt-ppm em style.css)
 const LT_CARTAO = 56;             // altura do cartão de uma linha (--lt-cartao)
@@ -1904,17 +1935,22 @@ function pastaHTML(g, data) {
       <span class="lt-l2"><span class="lt-hora num">${horas}</span></span></span></button>`;
 }
 
-function linhaDoTempoHTML(data) {
-  const lista = refeicoesNaLinha(data);
-  const ehHoje = data === R.hojeSP();
-  const agora = ehHoje ? R.minutos(R.horaSP()) : null;
+/** Cartões e pastas da linha do tempo (o conteúdo de .lt-itens). */
+function itensDaLinhaHTML(lista, data) {
   const grupos = R.agruparPorHorario(lista, LT_PERTO);
-  const { ini, fim } = R.faixaDoDia(lista.map((r) => r.min), agora);
-  const itens = grupos.map((g, i) => {
+  return grupos.map((g, i) => {
     const vao = (grupos[i + 1] ? grupos[i + 1].min - g.min : Infinity) * LT_PPM;
     const conteudo = g.itens.length > 1 ? pastaHTML(g, data) : cartaoRefeicaoHTML(g.itens[0], data, { linhas: vao >= LT_CARTAO_2 + LT_VAO ? 2 : 1 });
     return `<li class="lt-item${g.itens.length > 1 ? ' is-grupo' : ''}" data-k="${g.itens.map((r) => r.id).join(',')}" style="--m:${g.min}">${conteudo}</li>`;
   }).join('');
+}
+
+function linhaDoTempoHTML(data) {
+  const lista = refeicoesNaLinha(data);
+  const ehHoje = data === R.hojeSP();
+  const agora = ehHoje ? R.minutos(R.horaSP()) : null;
+  const { ini, fim } = R.faixaDoDia(lista.map((r) => r.min), agora);
+  const itens = itensDaLinhaHTML(lista, data);
   estado.confirmou = null; estado.desconfirmou = null;
   let horas = '';
   for (let h = 0; h <= 24; h++) horas += `<span class="lt-marca num" data-m="${h * 60}" style="--m:${h * 60}"${h * 60 < ini || h * 60 > fim ? ' hidden' : ''}>${String(h % 24).padStart(2, '0')}:00</span>`;
@@ -2007,8 +2043,11 @@ function reorganizarLinha(antes, solto = null) {
 }
 
 /* Segurar e arrastar. Enquanto o cartão está no ar a escala mostra as 24 horas (a rolagem compensa,
-   então nada pula) e perto das bordas a tela rola sozinha. */
+   então nada pula) e perto das bordas a tela rola sozinha. Na pasta aberta, segurar levanta o cartão
+   no lugar; ao puxar, a pasta fecha, ele fica no dedo (uma cópia solta, .lt-voo) e a linha do tempo
+   se ajeita embaixo para o horário atual da refeição ficar na altura dele. */
 const LT_SEGURAR = 360;
+const LT_PUXAR = 10;              // px de movimento que tiram o cartão da pasta
 function ligarLinhaTempo() {
   const raiz = $('#hoje');
   const view = raiz.closest('.view');
@@ -2022,10 +2061,10 @@ function ligarLinhaTempo() {
   };
   const mover = () => {
     const max = (24 * 60 - LT_PASSO) * LT_PPM;
-    let px = g.m0 * LT_PPM + (g.y - g.y0) + (view.scrollTop - g.rol0);
+    let px = g.p0 + (g.y - g.y0) + (view.scrollTop - g.rol0);
     if (px < 0) px = -elastico(-px, 160); else if (px > max) px = max + elastico(px - max, 160);
-    g.px = px;
-    g.item.style.transform = `translateY(${(px - g.m0 * LT_PPM).toFixed(2)}px)`;
+    const y = g.voo ? g.faixa.getBoundingClientRect().top + px : px - g.m0 * LT_PPM;
+    g.item.style.transform = `translateY(${y.toFixed(2)}px)`;
     const min = Math.max(0, Math.min(24 * 60 - LT_PASSO, R.arredondarMinutos(px / LT_PPM, LT_PASSO)));
     if (min === g.min) return;
     if (min % 15 === 0) vibrar(4);
@@ -2042,32 +2081,65 @@ function ligarLinhaTempo() {
     if (d) { view.scrollTop += Math.max(-13, Math.min(13, d)); mover(); }
     g.raf = requestAnimationFrame(rolarNaBorda);
   };
-  const erguer = () => {
-    if (!g) return;
-    const { item } = g;
-    const faixa = item.closest('.lt');
-    bloquear = true;
-    lt.arrastando = true;
+  /** O cartão passa a andar pela escala de horas. topo: onde ele está na tela, se veio da pasta. */
+  const entrarNaFaixa = (faixa, m0, topo = null) => {
     g.fase = 'arrasta';
     g.faixa = faixa;
     g.guia = $('.lt-guia', faixa);
-    g.m0 = g.min = Number(item.style.getPropertyValue('--m'));
-    const ini = Number(faixa.dataset.ini);
+    g.m0 = g.min = m0;
+    g.p0 = m0 * LT_PPM;
     const antes = view.scrollTop;
     mostrarFaixa(faixa, 0, 24 * 60);
-    view.scrollTop = antes + ini * LT_PPM;
+    view.scrollTop = antes + Number(faixa.dataset.ini) * LT_PPM;
+    if (topo !== null) {
+      view.scrollTop += faixa.getBoundingClientRect().top + g.p0 - topo;
+      g.p0 = topo - faixa.getBoundingClientRect().top;   // perto do fim da rolagem o horário é o que está embaixo
+    }
     g.rol0 = view.scrollTop;
     g.y0 = g.y;
-    g.cartao.classList.remove('is-segurando');
-    item.classList.add('is-arrastando');
     faixa.classList.add('tem-arraste');
     g.guia.hidden = false;
     g.guia.style.setProperty('--m', g.min);
     g.guia.firstChild.textContent = R.horaDeMinutos(g.min);
     g.hist = [[performance.now(), g.y]];
-    try { raiz.setPointerCapture(g.id); } catch (e) { /* ponteiro já solto */ }
-    vibrar(12);
     g.raf = requestAnimationFrame(rolarNaBorda);
+  };
+  const erguer = () => {
+    if (!g) return;
+    bloquear = true;
+    lt.arrastando = true;
+    g.cartao.classList.remove('is-segurando');
+    g.item.classList.add('is-arrastando');
+    try { g.base.setPointerCapture(g.id); } catch (e) { /* ponteiro já solto */ }
+    vibrar(12);
+    if (g.naPasta) { g.fase = 'solta'; g.x0 = g.x; g.y0 = g.y; } else entrarNaFaixa(g.item.closest('.lt'), Number(g.item.style.getPropertyValue('--m')));
+  };
+  const tirarDaPasta = () => {
+    const { meal, data } = g.cartao.dataset;
+    const lista = refeicoesNaLinha(data);
+    const ref = lista.find((r) => r.id === meal);
+    const faixa = $('#hoje .lt');
+    if (!ref || !faixa) { largar(true); return; }
+    const de = g.item.getBoundingClientRect();
+    const voo = document.createElement('div');
+    voo.className = 'lt-item lt-voo is-arrastando';
+    voo.innerHTML = cartaoRefeicaoHTML(ref, data);
+    const coluna = $('.lt-itens', faixa).getBoundingClientRect();
+    voo.style.left = `${coluna.left}px`;
+    voo.style.width = `${coluna.width}px`;
+    document.body.append(voo);
+    if (!semMovimento()) voo.animate([{ translate: `${(de.left - coluna.left).toFixed(1)}px 0` }, { translate: '0 0' }], { duration: 220, easing: 'cubic-bezier(0.23, 1, 0.32, 1)' });
+    g.item.style.visibility = 'hidden';
+    // Os que ficaram: sobrou um, volta a ser cartão; sobraram mais, a pasta diminui.
+    const antes = posicoesDaLinha();
+    $('.lt-itens', faixa).innerHTML = itensDaLinhaHTML(lista.filter((r) => r !== ref), data);
+    reorganizarLinha(antes);
+    fecharPasta();
+    g.item = voo;
+    g.voo = true;
+    vibrar(8);
+    entrarNaFaixa(faixa, ref.min, de.top);
+    mover();
   };
   const largar = (cancelado) => {
     if (!g) return;
@@ -2075,10 +2147,17 @@ function ligarLinhaTempo() {
     g = null;
     clearTimeout(s.t);
     s.cartao.classList.remove('is-segurando');
-    if (s.fase !== 'arrasta') return;
+    if (s.fase === 'espera') return;
     cancelAnimationFrame(s.raf);
     lt.arrastando = false;
     setTimeout(() => { bloquear = false; }, 350);
+    const { meal, data } = s.cartao.dataset;
+    if (s.fase === 'solta') {      // levantou na pasta e não puxou
+      if (!cancelado) fecharPasta({ animar: false });
+      renderHoje();
+      if (!cancelado) abrirMenuRefeicao(meal, data);
+      return;
+    }
     const mudou = !cancelado && s.min !== s.m0;
     const [t0, y0] = s.hist[0];
     const dt = performance.now() - t0;
@@ -2086,27 +2165,44 @@ function ligarLinhaTempo() {
     const antes = posicoesDaLinha();
     $$('#hoje .lt-item.is-grupo').forEach((el) => antes.set('pasta:' + el.dataset.k, 0));
     const topo = s.item.getBoundingClientRect().top;
-    const { meal, data } = s.cartao.dataset;
     const hora = R.horaDeMinutos(s.min);
     const desfazer = mudou ? definirHorario(data, meal, hora) : null;
     const rol = view.scrollTop;
     renderHoje();
     view.scrollTop = rol - Number($('#hoje .lt').dataset.ini) * LT_PPM;
+    if (s.voo) s.item.remove();
     reorganizarLinha(antes, { id: meal, topo, v });
     if (mudou) { vibrar(10); avisarHorario(data, meal, hora, desfazer); }
-    else if (!cancelado && Math.abs(s.y - s.y0) < 6) abrirMenuRefeicao(meal, data);
+    else if (!cancelado && !s.voo && Math.abs(s.y - s.y0) < 6) abrirMenuRefeicao(meal, data);
   };
 
-  raiz.addEventListener('pointerdown', (e) => {
-    if (!g) bloquear = false;
-    const cartao = e.target.closest('.lt-item:not(.is-grupo) .lt-cartao');
-    if (!cartao || g || e.button > 0 || e.target.closest('.lt-ok')) return;
-    if (cartao.dataset.meal === OUTROS && !itensDaRefeicao(cartao.dataset.data, OUTROS).length) return;
-    g = { fase: 'espera', id: e.pointerId, cartao, item: cartao.closest('.lt-item'), x: e.clientX, y: e.clientY, y0: e.clientY };
-    cartao.classList.add('is-segurando');
-    g.t = setTimeout(erguer, LT_SEGURAR);
-  });
-  raiz.addEventListener('pointermove', (e) => {
+  const ligar = (base, seletor) => {
+    base.addEventListener('pointerdown', (e) => {
+      if (!g) bloquear = false;
+      const cartao = e.target.closest(seletor);
+      if (!cartao || g || e.button > 0 || e.target.closest('.lt-ok')) return;
+      if (cartao.dataset.meal === OUTROS && !itensDaRefeicao(cartao.dataset.data, OUTROS).length) return;
+      const naPasta = base !== raiz;
+      g = { fase: 'espera', id: e.pointerId, base, naPasta, cartao, item: cartao.closest(naPasta ? 'li' : '.lt-item'), x: e.clientX, y: e.clientY, y0: e.clientY };
+      cartao.classList.add('is-segurando');
+      g.t = setTimeout(erguer, LT_SEGURAR);
+    });
+    // Com o cartão no ar, o dedo não rola a tela (senão o navegador cancelaria o gesto).
+    base.addEventListener('touchmove', (e) => { if (g && g.fase !== 'espera') e.preventDefault(); }, { passive: false });
+    base.addEventListener('contextmenu', (e) => {
+      const c = e.target.closest('.lt-cartao');
+      if (!c) return;
+      e.preventDefault();
+      if (bloquear || g) return;
+      fecharPasta({ animar: false });
+      abrirMenuRefeicao(c.dataset.meal, c.dataset.data);
+    });
+    // O toque que levantou o cartão não vale como clique.
+    base.addEventListener('touchend', (e) => { if (bloquear && e.cancelable) e.preventDefault(); }, { passive: false });
+  };
+  ligar(raiz, '.lt-item:not(.is-grupo) .lt-cartao');
+  ligar($('#pasta'), '.lt-cartao');
+  document.addEventListener('pointermove', (e) => {
     if (!g || e.pointerId !== g.id) return;
     if (g.fase === 'espera') {
       if (Math.hypot(e.clientX - g.x, e.clientY - g.y0) > 8) largar(true);   // está rolando a tela
@@ -2114,22 +2210,18 @@ function ligarLinhaTempo() {
       return;
     }
     g.y = e.clientY;
+    if (g.fase === 'solta') {
+      const dx = e.clientX - g.x0; const dy = e.clientY - g.y0;
+      g.item.style.transform = `translate(${dx.toFixed(1)}px, ${dy.toFixed(1)}px)`;
+      if (Math.hypot(dx, dy) > LT_PUXAR) tirarDaPasta();
+      return;
+    }
     g.hist.push([performance.now(), g.y]);
     while (g.hist.length > 2 && g.hist[g.hist.length - 1][0] - g.hist[0][0] > 90) g.hist.shift();
     mover();
   });
-  // Com o cartão no ar, o dedo não rola a tela (senão o navegador cancelaria o gesto).
-  raiz.addEventListener('touchmove', (e) => { if (g && g.fase === 'arrasta') e.preventDefault(); }, { passive: false });
   document.addEventListener('pointerup', (e) => { if (g && e.pointerId === g.id) largar(false); });
   document.addEventListener('pointercancel', (e) => { if (g && e.pointerId === g.id) largar(true); });
-  raiz.addEventListener('contextmenu', (e) => {
-    const c = e.target.closest('.lt-cartao');
-    if (!c) return;
-    e.preventDefault();
-    if (!bloquear && !g) abrirMenuRefeicao(c.dataset.meal, c.dataset.data);
-  });
-  // O toque que levantou o cartão não vale como clique.
-  raiz.addEventListener('touchend', (e) => { if (bloquear && e.cancelable) e.preventDefault(); }, { passive: false });
   document.addEventListener('click', (e) => { if (bloquear) { bloquear = false; e.stopPropagation(); e.preventDefault(); } }, true);
   setInterval(moverAgora, 30000);
 }
@@ -2142,7 +2234,7 @@ let pasta = null;   // { ids, data }
 function renderPasta() {
   const lista = refeicoesNaLinha(pasta.data).filter((r) => pasta.ids.includes(r.id));
   $('#pasta-painel').innerHTML = `
-    <header class="pasta-topo"><h2 id="pasta-h">${esc(juntarNomes(lista.map((r) => r.nome)))}</h2></header>
+    <header class="pasta-topo"><h2 id="pasta-h">${esc(juntarNomes(lista.map((r) => r.nome)))}</h2><p>Segure e puxe uma refeição para outro horário</p></header>
     <ol class="pasta-itens">${lista.map((r) => `<li>${cartaoRefeicaoHTML(r, pasta.data, { linhas: 2 })}
       <button type="button" class="pasta-hora press" data-acao="pasta-hora" data-meal="${r.id}" aria-label="Mudar o horário: ${esc(r.nome)}, ${r.hora}">${ic(P.relogio, 14, 2.2)}Mudar horário</button></li>`).join('')}</ol>`;
 }
@@ -2549,9 +2641,9 @@ function refeicaoSugerida(lista, dia) {
   return livres[0] || atual;
 }
 
-function abrirAdd({ mealId = null, data = null, foodId = null, dietaId = null } = {}) {
+function abrirAdd({ mealId = null, data = null, foodId = null, dietaId = null, dia: diaPlano = null } = {}) {
   if (!cache.settings) return;
-  if (dietaId) { abrirAddDieta({ dietaId, mealId, foodId }); return; }
+  if (dietaId) { abrirAddDieta({ dietaId, mealId, foodId, dia: diaPlano }); return; }
   let dia = data;
   if (!dia) dia = estado.tela === 'refeicao' && estado.refeicao ? estado.refeicao.data : (estado.tela === 'hoje' ? estado.data : R.hojeSP());
   const lista = opcoesDoDia(dia);
@@ -2564,17 +2656,20 @@ function abrirAdd({ mealId = null, data = null, foodId = null, dietaId = null } 
   mostrarAdd(f);
 }
 
-/** Sheet de adicionar montando a dieta: o item vai para o plano da refeição, não para o dia. */
-function abrirAddDieta({ dietaId, mealId = null, foodId = null, editId = null, gramas = null }) {
+const diaPorExtenso = (dia) => (dia === R.hojeSP() ? 'Hoje' : dataMedia(dia));
+
+/** Sheet de adicionar montando a dieta: o item vai para o plano da refeição, não para o dia.
+    Com `dia`, só para a refeição prevista daquele dia. */
+function abrirAddDieta({ dietaId, mealId = null, foodId = null, editId = null, gramas = null, dia = null }) {
   const d = dietaPorId(dietaId);
   if (!d) return;
   const lista = refeicoesNaDieta(d);
   const meal = mealId && derivados().refeicoes.has(mealId) ? mealId : (lista[0] && lista[0].id);
   const f = foodId ? derivados().alimentos.get(foodId) : null;
   const g = gramas !== null ? paraCampo(gramas, 1) : (f ? gramasSugeridas(f) : '');
-  estado.add = { data: R.hojeSP(), mealId: meal, foodId: f ? f.id : null, gramas: g, busca: '', novoItem: null,
+  estado.add = { data: dia || R.hojeSP(), dia, mealId: meal, foodId: f ? f.id : null, gramas: g, busca: '', novoItem: null,
     modo: f ? modoInicial(f, num(g)) : 'g', definindoUn: false, editId, dietaId };
-  if (editId) { abrirEditarAdd(f, num(g) || 0, nomeRefeicao(meal), `Dieta · ${d.name}`); return; }
+  if (editId) { abrirEditarAdd(f, num(g) || 0, nomeRefeicao(meal), dia ? diaPorExtenso(dia) : `Dieta · ${d.name}`); return; }
   mostrarAdd(f);
 }
 
@@ -2617,7 +2712,14 @@ function alimentoDoAdd() {
  */
 function abrirEditarItem(id) {
   const e = cache.meal_entries.find((x) => x.id === id);
-  if (!e || !cache.settings) return;
+  if (!cache.settings) return;
+  if (!e) {                        // ainda prevista: muda o alimento só na refeição deste dia
+    const r = estado.refeicao;
+    const plano = r && planoDaRefeicao(r.data, r.mealId);
+    const it = plano && plano.itens.find((x) => x.id === id);
+    if (it) abrirAddDieta({ dietaId: plano.dieta.id, mealId: r.mealId, foodId: it.food_id, editId: id, gramas: it.grams, dia: r.data });
+    return;
+  }
   const f = e.food_id ? derivados().alimentos.get(e.food_id) : null;
   const g = num(e.grams) || 0;
   estado.add = { data: e.date, mealId: e.meal_type_id, foodId: f ? f.id : null, gramas: paraCampo(g, 1), busca: '', novoItem: null,
@@ -2638,21 +2740,27 @@ function abrirEditarAdd(f, g, refeicao, quando) {
   posicionarRegua('add-regua', valorReguaAdd(g));
 }
 
+/** Muda os itens da refeição no plano ou, com `dia`, só na prevista daquele dia. Devolve o desfazer. */
+function trocarItensDoPlano({ dietaId, mealId, dia }, fn) {
+  const d = dietaPorId(dietaId);
+  if (!d) return () => {};
+  if (dia) return mudarDiaDoPlano(dietaId, mealId, dia, fn(itensDaDieta(d, mealId, dia).slice()));
+  const antes = d.meals;
+  mudarItensDieta(dietaId, mealId, fn);
+  return () => { const x = dietaPorId(dietaId); if (x) salvarDieta(x, { meals: antes }); };
+}
+
 function salvarEdicaoItem() {
   const a = estado.add;
   if (a.dietaId) {
     const g = num(a.gramas);
     if (!g || g <= 0) return;
-    const d = dietaPorId(a.dietaId);
-    const antes = d && d.meals;
-    mudarItensDieta(a.dietaId, a.mealId, (itens) => itens.map((it) => (it.id === a.editId ? { ...it, grams: arred(g, 1) } : it)));
+    const desfazer = trocarItensDoPlano(a, (itens) => itens.map((it) => (it.id === a.editId ? { ...it, grams: arred(g, 1) } : it)));
     vibrar(10);
     fecharSheet();
     renderTelaAtual();
     const f = alimentoDoAdd();
-    aviso(`${f ? f.name : 'Alimento'} · ${fmt.ate1(arred(g, 1))} g na dieta`, {
-      acao: 'Desfazer', fn: () => { const x = dietaPorId(a.dietaId); if (x) salvarDieta(x, { meals: antes }); renderTelaAtual(); },
-    });
+    aviso(`${f ? f.name : 'Alimento'} · ${fmt.ate1(arred(g, 1))} g${a.dia ? '' : ' na dieta'}`, { acao: 'Desfazer', fn: () => { desfazer(); renderTelaAtual(); } });
     return;
   }
   const e = cache.meal_entries.find((x) => x.id === a.editId);
@@ -2721,33 +2829,7 @@ function pratoAdicionado(e) {
 }
 
 /* Registro por foto, em dois passos: copiar o prompt (já com a refeição escolhida) e colar a
-   resposta da IA. O formato e a validação ficam em R.lerRespostaFoto. */
-function promptFoto(nome) {
-  return `Analise a foto desta refeição (${nome}) e estime os alimentos e os valores nutricionais da porção que aparece.
-
-Responda somente com um JSON neste formato, sem nenhum texto antes ou depois:
-{
-  "refeicao": "${nome}",
-  "alimentos": [
-    {
-      "nome": "Arroz branco cozido",
-      "quantidade_g": 150,
-      "calorias": 195,
-      "proteinas_g": 3.8,
-      "carboidratos_g": 42.3,
-      "gorduras_g": 0.4
-    }
-  ]
-}
-
-Regras:
-- Um item por alimento, incluindo molhos, óleo e bebidas que contam calorias.
-- Os valores são da quantidade estimada, não de 100 g.
-- Números com ponto decimal, sem unidade.
-- Nomes em português, curtos.
-- Se a foto não mostrar comida, responda {"erro": "o motivo"}.`;
-}
-
+   resposta da IA. O prompt (R.promptFoto) e a leitura (R.lerRespostaFoto) ficam juntos em regras.js. */
 const nomeNoAdd = (a) => (a.mealId ? nomeRefeicao(a.mealId) : 'Refeição');
 
 function renderFoto(a) {
@@ -2759,12 +2841,12 @@ function renderFoto(a) {
         <span class="fp-num" aria-hidden="true"><b>1</b>${ic(P.check, 15, 3)}</span>
         <div class="fp-corpo"><h2>Copie o prompt</h2>
           <p>Já vem com a refeição escolhida e o formato que o app lê.</p>
-          <details class="fp-prompt"><summary>Ver o prompt</summary><pre id="foto-prompt" tabindex="0">${esc(promptFoto(nome))}</pre></details>
+          <details class="fp-prompt"><summary>Ver o prompt</summary><pre id="foto-prompt" tabindex="0">${esc(R.promptFoto(nome))}</pre></details>
           <button type="button" class="${a.copiado ? 'btn-claro' : 'btn-principal'} press fp-botao" data-acao="foto-copiar">${ic(a.copiado ? P.check : P.copiar, 18, 2.2)}${a.copiado ? 'Copiado' : 'Copiar prompt'}</button></div></li>
       <li class="foto-passo">
         <span class="fp-num" aria-hidden="true"><b>2</b></span>
         <div class="fp-corpo"><h2>Cole a resposta</h2>
-          <p>Envie o prompt com a foto para a IA que você usa e copie o que ela responder.</p>
+          <p>Na IA que você usa, anexe a foto, cole o prompt e envie. Depois copie a resposta inteira.</p>
           ${reais.length ? `<p class="fp-tem" id="fp-tem">${esc(nome)} já tem ${reais.length} ${reais.length === 1 ? 'alimento' : 'alimentos'}. O que fazer com a resposta?</p>
           <div class="fp-modo" role="radiogroup" aria-labelledby="fp-tem">
             <label><input type="radio" name="foto-modo" value="somar" data-muda="foto-modo"${a.trocar ? '' : ' checked'}><span>Juntar</span></label>
@@ -2777,7 +2859,7 @@ function renderFoto(a) {
 
 async function copiarPrompt() {
   const a = estado.add;
-  const texto = promptFoto(nomeNoAdd(a));
+  const texto = R.promptFoto(nomeNoAdd(a));
   let ok = true;
   try { await navigator.clipboard.writeText(texto); } catch (e) {
     // Sem permissão de área de transferência: seleciona o texto para a pessoa copiar.
@@ -2864,7 +2946,7 @@ function fichasDoAdd(a) {
   const d = a.dietaId && dietaPorId(a.dietaId);
   if (d) {
     return refeicoesNaDieta(d).map((m) => {
-      const kcal = R.somarItens(itensDietaValores(d, m.id)).kcal;
+      const kcal = R.somarItens(itensDietaValores(d, m.id, a.dia)).kcal;
       return { id: m.id, nome: m.name, hora: m.default_time || '', sub: kcal ? `${fmt.int(kcal)} kcal` : 'vazia', tipo: kcal ? 'prevista' : 'vazia' };
     });
   }
@@ -2916,7 +2998,8 @@ function renderAdd() {
   $('.busca-add').hidden = $('#add-lista').hidden = !!tipo;
   const meal = derivados().refeicoes.get(a.mealId);
   $('#add-h').textContent = meal ? `Adicionar ${artigo(meal.name)} ${minuscula(meal.name)}` : 'Adicionar em Outros';
-  $('#add-sub').textContent = d ? `Dieta · ${d.name}` : (a.data === R.hojeSP() ? 'Hoje' : dataMedia(a.data)) + (plano ? ' · ' + plano.name : '');
+  $('#add-refeicoes').hidden = !!a.dia;   // a prevista do dia já diz qual é a refeição
+  $('#add-sub').textContent = a.dia ? `${diaPorExtenso(a.dia)} · ${d.name}` : d ? `Dieta · ${d.name}` : (a.data === R.hojeSP() ? 'Hoje' : dataMedia(a.data)) + (plano ? ' · ' + plano.name : '');
   renderFichas(a);
   if (tipo) { renderAddPainel(); if (tipo === 2) renderFoto(a); else renderPrato(a); return; }
   $('#add-prato').replaceChildren();
@@ -2985,7 +3068,7 @@ function linhaAlimentoHTML({ acao, dados, nome, q, kcal, p, c, g, origem = '', s
 function nestaRefeicaoHTML() {
   const a = estado.add;
   const naDieta = !!a.dietaId;
-  const itens = naDieta ? itensDietaValores(dietaPorId(a.dietaId), a.mealId) : itensDaRefeicao(a.data, a.mealId);
+  const itens = naDieta ? itensDietaValores(dietaPorId(a.dietaId), a.mealId, a.dia) : itensDaRefeicao(a.data, a.mealId);
   if (!itens.length) return naDieta ? '' : naDietaHTML();
   const t = R.somarItens(itens);
   const linhas = itens.map((e) => {
@@ -2996,8 +3079,8 @@ function nestaRefeicaoHTML() {
       <button type="button" class="nr-tirar press hit" data-acao="${naDieta ? 'dieta-tirar' : 'add-tirar'}" data-id="${e.id}" aria-label="Tirar ${esc(e.food_name || 'item')}">${ic(P.menos, 14, 2.6)}</button></li>`;
   }).join('');
   a.novoItem = null;
-  return `<section class="nesta" aria-label="${naDieta ? 'Na dieta' : 'Nesta refeição'}">
-    <div class="nesta-topo"><h2>${naDieta ? 'Na dieta' : 'Nesta refeição'}</h2><span class="nesta-total num"><b>${fmt.int(t.kcal)}</b> kcal ${macrosIcHTML(t, { int: true })}</span></div>
+  return `<section class="nesta" aria-label="${naDieta && !a.dia ? 'Na dieta' : 'Nesta refeição'}">
+    <div class="nesta-topo"><h2>${naDieta && !a.dia ? 'Na dieta' : 'Nesta refeição'}</h2><span class="nesta-total num"><b>${fmt.int(t.kcal)}</b> kcal ${macrosIcHTML(t, { int: true })}</span></div>
     <ol class="nesta-lista">${linhas}</ol></section>${naDieta ? '' : naDietaHTML()}`;
 }
 
@@ -3161,7 +3244,7 @@ function atualizarAddResultado() {
   $('#add-g').textContent = `${fmt.ate1(v.g)} g`;
   const meal = derivados().refeicoes.get(a.mealId);
   const dieta = a.dietaId && dietaPorId(a.dietaId);
-  const antesMeal = R.somarItens(dieta ? itensDietaValores(dieta, a.mealId) : itensDaRefeicao(a.data, a.mealId)).kcal;
+  const antesMeal = R.somarItens(dieta ? itensDietaValores(dieta, a.mealId, a.dia) : itensDaRefeicao(a.data, a.mealId)).kcal;
   const dia = dieta ? totaisDieta(dieta).kcal : totaisDo(a.data).kcal;
   // Ao editar, a diferença é contra o que o item já soma.
   const item = a.editId && !dieta && cache.meal_entries.find((x) => x.id === a.editId);
@@ -3176,8 +3259,8 @@ function atualizarAddResultado() {
   }
   // Editando: só "Salvar", sem mais nada no botão.
   if (a.editId) { $('#add-cta-l1').textContent = 'Salvar'; $('#add-delta').textContent = ''; $('#add-cta').disabled = !(g > 0); return; }
-  $('#add-cta-l1').textContent = `${dieta ? 'Pôr na dieta' : 'Adicionar'} ${qtd} · ${fmt.int(v.kcal)} kcal`;
-  $('#add-delta').textContent = `${meal ? curto(meal.name) : nomeRefeicao(a.mealId)} ${fmt.int(antesMeal)} → ${fmt.int(antesMeal + muda)} · ${dieta ? 'dieta' : 'dia'} ${fmt.int(dia + muda)} de ${fmt.int(metaKcalEm(a.data))} kcal`;
+  $('#add-cta-l1').textContent = `${dieta && !a.dia ? 'Pôr na dieta' : 'Adicionar'} ${qtd} · ${fmt.int(v.kcal)} kcal`;
+  $('#add-delta').textContent = `${meal ? curto(meal.name) : nomeRefeicao(a.mealId)} ${fmt.int(antesMeal)} → ${fmt.int(antesMeal + muda)}${a.dia ? ' kcal previstas' : ` · ${dieta ? 'dieta' : 'dia'} ${fmt.int(dia + muda)} de ${fmt.int(metaKcalEm(a.data))} kcal`}`;
   $('#add-cta').disabled = !(g > 0);
 }
 
@@ -3212,17 +3295,16 @@ function confirmarAdd() {
   });
 }
 
-function tirarDaDieta(dietaId, mealId, itemId) {
+function tirarDaDieta(dietaId, mealId, itemId, dia = null) {
   const d = dietaPorId(dietaId);
-  const it = d && itensDaDieta(d, mealId).find((x) => x.id === itemId);
+  const it = d && itensDaDieta(d, mealId, dia).find((x) => x.id === itemId);
   if (!it) return;
-  const antes = d.meals;
-  mudarItensDieta(dietaId, mealId, (itens) => itens.filter((x) => x.id !== itemId));
+  const desfazer = trocarItensDoPlano({ dietaId, mealId, dia }, (itens) => itens.filter((x) => x.id !== itemId));
   vibrar(8);
   renderTelaAtual();
-  aviso(`${it.food_name || 'Item'} saiu da dieta`, {
+  aviso(`${it.food_name || 'Item'} ${dia ? 'apagado' : 'saiu da dieta'}`, {
     acao: 'Desfazer',
-    fn: () => { const x = dietaPorId(dietaId); if (x) salvarDieta(x, { meals: antes }); renderTelaAtual(); if (estado.add && sheetAtual === $('#sheet-add')) renderAddLista(); },
+    fn: () => { desfazer(); renderTelaAtual(); if (estado.add && sheetAtual === $('#sheet-add')) renderAddLista(); },
   });
 }
 
@@ -3230,19 +3312,19 @@ function tirarDaDieta(dietaId, mealId, itemId) {
 function porNaDieta(f, g) {
   const a = estado.add;
   const item = { id: novoId(), food_id: f.id, food_name: f.name, grams: arred(g, 1) };
-  mudarItensDieta(a.dietaId, a.mealId, (itens) => [...itens, item]);
+  const alvo = { dietaId: a.dietaId, mealId: a.mealId, dia: a.dia };
+  trocarItensDoPlano(alvo, (itens) => [...itens, item]);
   vibrar(10);
   a.foodId = null; a.busca = ''; a.novoItem = item.id;
-  estado.dietaNovoItem = item.id;
+  if (!a.dia) estado.dietaNovoItem = item.id;
   $('#add-busca').value = '';
   renderAddPainel();
   renderAddLista();
   $('#add-lista').scrollTo({ top: 0, behavior: semMovimento() ? 'auto' : 'smooth' });
   renderTelaAtual();
-  const dietaId = a.dietaId; const mealId = a.mealId;
-  aviso(`${f.name} · ${fmt.ate1(arred(g, 1))} g na dieta`, {
+  aviso(`${f.name} · ${fmt.ate1(arred(g, 1))} g${a.dia ? '' : ' na dieta'}`, {
     acao: 'Desfazer',
-    fn: () => { mudarItensDieta(dietaId, mealId, (itens) => itens.filter((x) => x.id !== item.id)); renderTelaAtual(); if (estado.add && sheetAtual === $('#sheet-add')) renderAddLista(); },
+    fn: () => { trocarItensDoPlano(alvo, (itens) => itens.filter((x) => x.id !== item.id)); renderTelaAtual(); if (estado.add && sheetAtual === $('#sheet-add')) renderAddLista(); },
   });
 }
 
@@ -3343,93 +3425,65 @@ function ligarReguas() {
 
 /* ---------- 4e. Refeição ---------- */
 
+/**
+ * A refeição aberta já é editável: tocar num alimento muda a quantidade, a lixeira (ou deslizar)
+ * apaga, "Apagar todos" esvazia. Prevista no plano, vale o mesmo, só para este dia, e nada conta
+ * nas calorias até confirmar.
+ */
 function renderRefeicao() {
   const el = $('#refeicao');
   const r = estado.refeicao;
   if (!r || !cache.settings) { el.innerHTML = ''; return; }
-  const itens = itensDaRefeicao(r.data, r.mealId);
+  const reais = itensDaRefeicao(r.data, r.mealId);
   const nome = nomeRefeicao(r.mealId);
-  const plano = itens.length ? null : planoDaRefeicao(r.data, r.mealId);
-  if (plano) { renderRefeicaoPrevista(el, r, nome, plano); return; }
-  const real = horaReal(itens);
-  const ed = estado.editandoItens;
-  const ajustando = ed && estado.ajustandoPlano;
+  const plano = reais.length ? null : planoDaRefeicao(r.data, r.mealId);
+  const itens = plano ? plano.itens : reais;
+  const real = horaReal(reais);
+  const meal = derivados().refeicoes.get(r.mealId);
+  const mudado = reais.length ? null : planoMudadoNoDia(r.data, r.mealId);
+  const soHoje = r.data === R.hojeSP() ? 'só para hoje' : 'só para este dia';
   const linhas = itens.map((e) => {
     const v = R.macrosDoItem(e.grams, e);
     const nomeItem = esc(e.food_name || 'Alimento');
     const q = quantidadeItem(e);
     return `<div class="item-wrap" data-id="${e.id}">
       <div class="item-apagar-fundo" aria-hidden="true">Apagar</div>
-      <div class="item-linha" data-deslizar role="button" tabindex="0" data-id="${e.id}"${ed ? ' data-acao="item-editar"' : ''}
-        aria-label="${nomeItem}: ${q.texto}, ${fmt.int(v.kcal)} kcal, proteína ${fmt.ate1(v.p)} g, carboidrato ${fmt.ate1(v.c)} g, gordura ${fmt.ate1(v.g)} g. ${ed ? 'Toque' : 'Segure'} para editar.">
+      <div class="item-linha" data-deslizar role="button" tabindex="0" data-id="${e.id}" data-acao="item-editar"
+        aria-label="${nomeItem}: ${q.texto}, ${fmt.int(v.kcal)} kcal, proteína ${fmt.ate1(v.p)} g, carboidrato ${fmt.ate1(v.c)} g, gordura ${fmt.ate1(v.g)} g. Toque para editar.">
         <div class="il-texto">
           <span class="il-l1"><span class="il-nome">${nomeItem}</span><span class="il-kcal num">${fmt.int(v.kcal)}<small> kcal</small></span></span>
           <span class="il-qtd num">${q.html}</span>
           <span class="il-macros num">${macrosPilulasHTML(v)}</span>
         </div>
-        ${ed ? `<button type="button" class="btn-lixo press" data-acao="item-apagar" data-id="${e.id}" aria-label="Apagar ${nomeItem}">${ic(P.lixo, 18)}</button>` : ''}
+        <button type="button" class="btn-lixo press" data-acao="item-apagar" data-id="${e.id}" aria-label="Apagar ${nomeItem}">${ic(P.lixo, 18)}</button>
       </div></div>`;
   }).join('');
+  const n = itens.length;
+  const usarPlano = mudado ? `<button type="button" class="btn-texto press" data-acao="refeicao-plano">Usar os alimentos do plano</button>` : '';
   el.innerHTML = `
     <div class="barra-topo">
       <button type="button" class="btn-circ press" data-acao="voltar" aria-label="Voltar">${ic(P.voltar, 20, 2.2)}</button>
-      <button type="button" class="btn-circ press" data-acao="refeicao-editar" aria-pressed="${ed}" aria-label="${ed ? 'Concluir edição' : 'Mais opções da refeição'}">${ed ? ic(P.check, 20, 2.4) : PONTOS}</button>
+      ${plano ? `<button type="button" class="btn-claro press" data-acao="abrir-dieta" data-id="${plano.dieta.id}">${esc(plano.dieta.name)}</button>` : ''}
     </div>
     <header class="cabecalho cabecalho-pilha">
-      <p class="sobretitulo num">${dataMedia(r.data)}${real ? ' · ' + real : ''}</p>
+      <p class="sobretitulo num">${dataMedia(r.data)}${real ? ' · ' + real : meal && meal.default_time ? ` · ${plano ? 'prevista às ' : ''}${meal.default_time}` : ''}</p>
       <h1 class="titulo">${esc(nome)}</h1>
     </header>
-    <section class="cartao total-refeicao" aria-label="Total da refeição" id="ref-total"></section>
-    ${ajustando ? `<p class="dica surgir">${ic(P.lista, 18)}<span>Registrada como na dieta. Toque num alimento para mudar a quantidade, na lixeira para tirar, e adicione o que mais comeu.</span></p>` : ''}
-    <div class="itens-titulo"><h2>${itens.length} ${itens.length === 1 ? 'alimento' : 'alimentos'}</h2>
-      <span class="cc-hint">${ed ? 'toque para mudar · lixeira apaga' : 'segure para editar'}</span></div>
-    ${itens.length ? `<section class="itens">${linhas}</section>` : '<div class="cartao"><p class="texto-14">Nenhum alimento nesta refeição ainda.</p></div>'}
-    ${r.mealId !== OUTROS ? `<button type="button" class="btn-add-alimento press" data-acao="abrir-add" data-meal="${r.mealId}">${ic(P.mais, 18, 2.4)}Adicionar alimento</button>` : ''}
-    ${ajustando ? '<button type="button" class="btn-principal press" data-acao="refeicao-editar">Pronto</button>' : ''}
-    <p class="nota-rodape">Segure um alimento para mudar a quantidade. Deslize para a esquerda para apagar.</p>`;
-  atualizarTotalRefeicao();
-}
-
-/**
- * Refeição ainda vazia com dieta em uso: mostra o que está previsto e pergunta se foi isso.
- * "Sim" grava como está; "Teve alterações" grava e abre a refeição para ajustar.
- */
-function renderRefeicaoPrevista(el, r, nome, plano) {
-  const meal = derivados().refeicoes.get(r.mealId);
-  const t = R.somarItens(plano.itens);
-  const linhas = plano.itens.map((e) => {
-    const v = R.macrosDoItem(e.grams, e);
-    const q = quantidadeItem(e);
-    return `<div class="item-wrap"><div class="item-linha is-prevista">
-        <div class="il-texto">
-          <span class="il-l1"><span class="il-nome">${esc(e.food_name)}</span><span class="il-kcal num">${fmt.int(v.kcal)}<small> kcal</small></span></span>
-          <span class="il-qtd num">${q.html}</span>
-          <span class="il-macros num">${macrosPilulasHTML(v)}</span>
-        </div></div></div>`;
-  }).join('');
-  el.innerHTML = `
-    <div class="barra-topo">
-      <button type="button" class="btn-circ press" data-acao="voltar" aria-label="Voltar">${ic(P.voltar, 20, 2.2)}</button>
-      <button type="button" class="btn-claro press" data-acao="abrir-dieta" data-id="${plano.dieta.id}">${esc(plano.dieta.name)}</button>
-    </div>
-    <header class="cabecalho cabecalho-pilha">
-      <p class="sobretitulo num">${dataMedia(r.data)}${meal && meal.default_time ? ' · prevista às ' + meal.default_time : ''}</p>
-      <h1 class="titulo">${esc(nome)}</h1>
-    </header>
-    <section class="cartao total-refeicao" aria-label="Total previsto" id="ref-total"></section>
-    <div class="itens-titulo"><h2>${plano.itens.length} ${plano.itens.length === 1 ? 'alimento previsto' : 'alimentos previstos'}</h2>
-      <span class="cc-hint">pela dieta</span></div>
-    <section class="itens">${linhas}</section>
-    <section class="cartao conferir" aria-labelledby="conferir-h">
+    <section class="cartao total-refeicao" aria-label="${plano ? 'Total previsto' : 'Total da refeição'}" id="ref-total"></section>
+    <div class="itens-titulo"><h2>${n} ${n === 1 ? 'alimento' : 'alimentos'}${plano ? (n === 1 ? ' previsto' : ' previstos') : ''}</h2>
+      ${n ? '<button type="button" class="apagar-todos press hit" data-acao="refeicao-esvaziar">Apagar todos</button>' : ''}</div>
+    ${n ? `<section class="itens">${linhas}</section>` : '<div class="cartao"><p class="texto-14">Nenhum alimento aqui. Adicione quando quiser.</p></div>'}
+    ${r.mealId !== OUTROS ? `<button type="button" class="btn-add-alimento press" data-acao="${plano ? 'previsto-add' : 'abrir-add'}" data-meal="${r.mealId}">${ic(P.mais, 18, 2.4)}Adicionar alimento</button>` : ''}
+    ${plano ? `<section class="cartao conferir" aria-labelledby="conferir-h">
       <div class="conferir-topo">
         <h2 id="conferir-h" class="h2-16">Você comeu isso?</h2>
-        <p class="texto-14">Confirme para registrar ${fmt.int(t.kcal)} kcal ${artigo(nome)} ${esc(minuscula(nome))}. Se mudou alguma coisa, ajuste os alimentos e as quantidades.</p>
+        <p class="texto-14">Ajuste o que mudou e confirme para registrar ${fmt.int(R.somarItens(itens).kcal)} kcal. Sem confirmar, a refeição não conta nas calorias do dia.</p>
       </div>
       <button type="button" class="btn-principal press" data-acao="plano-confirmar" data-meal="${r.mealId}" data-data="${r.data}">${ic(P.check, 20, 2.4)}Sim, comi isso</button>
-      <button type="button" class="btn-claro press" data-acao="plano-ajustar" data-meal="${r.mealId}" data-data="${r.data}">Teve alterações</button>
-    </section>
-    <p class="nota-rodape">Nada é registrado até você confirmar. Sem confirmar, a refeição não conta nas calorias do dia.</p>`;
-  atualizarTotalRefeicao(plano.itens);
+    </section>` : ''}
+    ${usarPlano}
+    ${n ? `<p class="nota-rodape">Toque num alimento para mudar a quantidade.${plano ? ` As mudanças valem ${soHoje}; o plano continua igual.` : ' Deslize para a esquerda para apagar.'}</p>` : ''}`;
+  atualizarTotalRefeicao(plano ? itens : null);
 }
 
 const NOME_MACRO = { p: 'proteína', c: 'carboidrato', g: 'gordura' };
@@ -3475,17 +3529,29 @@ function moverHoraRefeicao(data, mealId, v) {
   processarFila();
 }
 
-/** Apaga todos os itens de uma refeição no dia, com desfazer. */
+/** Esvazia a refeição no dia, com desfazer: o registrado sai e a prevista fica sem nada (só nesse dia). */
 function apagarRefeicao(data, mealId) {
   const itens = itensDaRefeicao(data, mealId).slice();
-  if (!itens.length) return;
   itens.forEach((e) => apagarLinha('meal_entries', e.id));
+  const tinhaPlano = !!planoDaRefeicao(data, mealId);
+  const devolver = deixarVazia(data, mealId);
+  if (!itens.length && !tinhaPlano) return;
   processarFila();
   vibrar(10);
-  aviso(`${nomeRefeicao(mealId)} apagada`, {
+  aviso(`${nomeRefeicao(mealId)} sem alimentos`, {
     acao: 'Desfazer',
-    fn: () => { itens.forEach((e) => gravarLinha('meal_entries', e)); processarFila(); renderTelaAtual(); },
+    fn: () => { devolver(); itens.forEach((e) => gravarLinha('meal_entries', e)); processarFila(); renderTelaAtual(); },
   });
+}
+
+/** Volta a mostrar os alimentos do plano numa refeição que foi mudada só neste dia. */
+function usarPlanoNoDia(data, mealId) {
+  const d = planoMudadoNoDia(data, mealId);
+  if (!d) return;
+  const desfazer = mudarDiaDoPlano(d.id, mealId, data, null);
+  vibrar(8);
+  renderTelaAtual();
+  aviso(`${nomeRefeicao(mealId)} como no plano`, { acao: 'Desfazer', fn: () => { desfazer(); renderTelaAtual(); } });
 }
 
 /** Menu do cartão (segurar): com alimentos, muda o horário real ou apaga; vazio, muda o sugerido. */
@@ -3494,7 +3560,7 @@ function abrirMenuRefeicao(mealId, data) {
   const meal = derivados().refeicoes.get(mealId);
   const nome = nomeRefeicao(mealId);
   const dia = data === R.hojeSP() ? 'Hoje' : dataMedia(data);
-  const abrir = `<button type="button" class="btn-claro press" data-acao="menu-abrir-refeicao" data-meal="${mealId}" data-data="${data}">${itens.length ? 'Abrir e editar alimentos' : 'Adicionar alimentos'}</button>`;
+  const abrir = `<button type="button" class="btn-claro press" data-acao="menu-abrir-refeicao" data-meal="${mealId}" data-data="${data}">${itens.length || planoDaRefeicao(data, mealId) ? 'Abrir e editar alimentos' : 'Adicionar alimentos'}</button>`;
   if (itens.length) {
     const t = R.somarItens(itens);
     abrirEditor({
@@ -3511,11 +3577,14 @@ function abrirMenuRefeicao(mealId, data) {
       apagar: { rotulo: 'Apagar refeição', perigo: true, fn: () => apagarRefeicao(data, mealId) },
     });
   } else if (meal) {
+    const plano = planoDaRefeicao(data, mealId);
+    const mudado = planoMudadoNoDia(data, mealId);
     abrirEditor({
       titulo: nome,
-      sub: `${dia} · ainda sem alimentos`,
+      sub: plano ? `${dia} · ${fmt.int(R.somarItens(plano.itens).kcal)} kcal previstas` : `${dia} · ainda sem alimentos`,
       campos: [{ k: 'hora', rotulo: 'Horário', dica: 'todos os dias, e o do lembrete', tipo: 'time', valor: meal.default_time }],
-      html: abrir,
+      html: abrir + (mudado ? `<button type="button" class="btn-texto press" data-acao="menu-usar-plano" data-meal="${mealId}" data-data="${data}">Usar os alimentos do plano</button>` : ''),
+      apagar: plano ? { rotulo: 'Apagar todos os alimentos', perigo: true, fn: () => apagarRefeicao(data, mealId) } : null,
       salvar: (v) => {
         if (!/^\d{2}:\d{2}/.test(v.hora)) return 'Escolha o horário.';
         const hora = v.hora.slice(0, 5);
@@ -3601,14 +3670,20 @@ function atualizarTotalRefeicao(previstos = null) {
 }
 
 function apagarItem(id) {
+  const r = estado.refeicao;
+  if (!cache.meal_entries.some((e) => e.id === id)) {   // ainda prevista: sai só da refeição deste dia
+    const plano = r && planoDaRefeicao(r.data, r.mealId);
+    if (plano) tirarDaDieta(plano.dieta.id, r.mealId, id, r.data);
+    return;
+  }
   const e = apagarLinha('meal_entries', id);
-  if (!e) return;
+  const devolver = deixarVazia(e.date, e.meal_type_id);   // era o último: a refeição fica vazia
   processarFila();
   vibrar(8);
   renderRefeicao();
   aviso(`${e.food_name || 'Item'} apagado`, {
     acao: 'Desfazer',
-    fn: () => { gravarLinha('meal_entries', e); processarFila(); renderTelaAtual(); },
+    fn: () => { devolver(); gravarLinha('meal_entries', e); processarFila(); renderTelaAtual(); },
   });
 }
 
@@ -4273,7 +4348,7 @@ function barrasHTML(c, X, Y, larg) {
 /** g: { id, x0, x1, xl: [[x, rótulo]], paineis: [{ h, titulo, camadas }], leituras, rotulo } */
 function graficoHTML(g, largura) {
   const W = largura - GRAF_EIXO;
-  const reg = { W, x0: g.x0, x1: g.x1, leituras: g.leituras, tique: g.leituras.length <= 31 };
+  const reg = { W, x0: g.x0, x1: g.x1, leituras: g.leituras };
   graficos.set(g.id, reg);
   const X = (x) => grafX(reg, x);
   const passoPx = (W - 6) / ((g.x1 - g.x0) || 1);
@@ -4310,13 +4385,65 @@ function graficoHTML(g, largura) {
       ${paineis}
       <div class="graf-x num" style="width:${W}px">${g.xl.map(([x, t], i) => `<span class="${g.xl.length > 1 && i === 0 && X(x) < 12 ? 'is-ini' : i === g.xl.length - 1 && X(x) > W - 12 ? 'is-fim' : ''}" style="left:${X(x).toFixed(1)}px">${t}</span>`).join('')}</div>
       ${'<span class="graf-ponto" aria-hidden="true"></span>'.repeat(maxPontos)}
-      <div class="graf-dica num" aria-hidden="true"></div>
+      <div class="graf-dica num" aria-hidden="true"></div>${toqueHTML()}
     </div>`;
 }
 
 const textoLeitura = (l) => (l ? `${l.titulo}: ${l.itens.map((i) => `${i.rot} ${i.v}${i.u ? ' ' + i.u : ''}`).join(', ')}` : '');
 
 /* ----- O dedo na curva ----- */
+
+/* O toquinho a cada ponto. No Android, navigator.vibrate. No iPhone, desde o iOS 26.5, só um gesto de
+   verdade aciona o toque do sistema: arrastar um <input switch> além do meio dele. Por isso cada
+   gráfico tem um interruptor invisível embaixo do dedo; quando o ponto muda, ele troca de lado e o
+   movimento seguinte cruza o meio. O WebKit começa a acompanhar 200 ms depois do toque e ignora o
+   gesto se o touchmove for cancelado (técnica de github.com/ilyassesalama/vibration, MIT). */
+const TOQUE_IOS = IOS && 'switch' in HTMLInputElement.prototype;
+const TOQUE_LARG = 4000;          // largo o bastante para o dedo nunca chegar às pontas
+const TOQUE_ESPERA = 250;
+const toqueHTML = () => (TOQUE_IOS ? '<span class="graf-toque" aria-hidden="true"><input type="checkbox" switch tabindex="-1"></span>' : '');
+const toque = { d: null, ultimo: 0 };
+
+function tocarPonto(forca = 8) {
+  if (TOQUE_IOS) { if (toque.d) toque.d.pede = true; return; }
+  const agora = performance.now();
+  if (agora - toque.ultimo < 40) return;   // passando rápido, um toque não emenda no outro
+  toque.ultimo = agora;
+  vibrar(forca);
+}
+
+function ligarToqueIOS(raiz) {
+  const op = { capture: true, passive: true };
+  const dedo = (lista) => [...lista].find((t) => t.identifier === toque.d.id);
+  const por = (x) => {
+    const { chave, caixa, lado } = toque.d;
+    chave.style.cssText = `inset:0 auto auto 0;width:${TOQUE_LARG}px;height:8px;pointer-events:none;left:${x - caixa.getBoundingClientRect().left - TOQUE_LARG * (lado ? 0.75 : 0.25)}px`;
+    chave.getBoundingClientRect();   // o WebKit lê a posição logo depois
+  };
+  raiz.addEventListener('touchstart', (e) => {
+    const caixa = e.target.closest('.graf-toque');
+    if (!caixa || toque.d || e.targetTouches.length !== 1) return;
+    const t = e.changedTouches[0];
+    toque.d = { caixa, chave: caixa.firstChild, id: t.identifier, t0: performance.now(), lado: 0, pede: false };
+    por(t.clientX);
+  }, op);
+  raiz.addEventListener('touchmove', (e) => {
+    const t = toque.d && dedo(e.changedTouches);
+    if (!t) return;
+    if (toque.d.pede && performance.now() - toque.d.t0 >= TOQUE_ESPERA) { toque.d.pede = false; toque.d.lado = 1 - toque.d.lado; }
+    por(t.clientX);
+  }, op);
+  const fim = (e) => {
+    if (!toque.d || dedo(e.touches)) return;
+    const { chave, t0 } = toque.d;
+    toque.d = null;
+    chave.style.cssText = 'display:none';   // solto antes do touchend chegar nele: sem clique nem toque a mais
+    chave.getBoundingClientRect();
+    setTimeout(() => { if (!toque.d || toque.d.chave !== chave) chave.style.cssText = ''; }, Math.max(0, t0 + TOQUE_ESPERA + 50 - performance.now()));
+  };
+  document.addEventListener('touchend', fim, op);
+  document.addEventListener('touchcancel', fim, op);
+}
 
 /** Mostra a leitura i do gráfico: linha de referência, ponto em cada curva e os valores. */
 function lerGrafico(plot, i) {
@@ -4360,6 +4487,7 @@ function soltarGrafico(plot) {
 
 /** Medidas: a linha pequena também responde ao dedo (o valor à direita vira o da semana tocada). */
 function lerSpark(linha, i) {
+  linha.dataset.i = i;
   const { vals, sem, casas } = graficos.get(linha.dataset.spark);
   linha.classList.add('is-lendo');
   $('.graf-cursor', linha).style.transform = `translateX(${sparkX(i, vals.length).toFixed(1)}px)`;
@@ -4377,27 +4505,29 @@ function soltarSpark(linha) {
 /* Deslizar para os lados lê a curva; para cima ou para baixo continua rolando a tela. */
 function ligarGraficos() {
   const raiz = $('#evolucao');
-  let s = null; let sumir = null; let ultimoTique = 0;
+  const view = raiz.closest('.view');
+  let s = null; let sumir = null;
   const alvoDe = (e) => e.target.closest('.graf-plot, .linha-spark');
   const ler = (el, clientX) => {
+    const antes = el.dataset.i;
+    const lendo = el.classList.contains('is-lendo');
     if (el.matches('.linha-spark')) {
       const { vals } = graficos.get(el.dataset.spark);
       const r = $('svg', el).getBoundingClientRect();
       lerSpark(el, R.maisPerto(vals.map((_, i) => r.left + sparkX(i, vals.length)), clientX));
-      return;
+    } else {
+      const g = graficos.get(el.dataset.graf);
+      lerGrafico(el, R.maisPerto(g.leituras.map((l) => grafX(g, l.x)), clientX - el.getBoundingClientRect().left));
     }
-    const g = graficos.get(el.dataset.graf);
-    const x = clientX - el.getBoundingClientRect().left;
-    const antes = el.dataset.i;
-    const lendo = el.classList.contains('is-lendo');
-    lerGrafico(el, R.maisPerto(g.leituras.map((l) => grafX(g, l.x)), x));
-    if (lendo && g.tique && el.dataset.i !== antes && performance.now() - ultimoTique > 45) { ultimoTique = performance.now(); vibrar(3); }
+    if (!s) return;                                   // só o dedo sente; o mouse passando, não
+    if (!lendo) tocarPonto(12); else if (el.dataset.i !== antes) tocarPonto();
   };
   const soltar = (el) => { if (el.isConnected) { if (el.matches('.linha-spark')) soltarSpark(el); else soltarGrafico(el); } };
   const ativar = (x) => {
     if (!s) return;
     clearTimeout(s.t);
     s.ativo = true;
+    if (TOQUE_IOS) view.style.overflowY = 'hidden';   // segura a rolagem sem cancelar o touchmove
     ler(s.el, x);
   };
   const fimAgora = () => { if (sumir) { clearTimeout(sumir.t); soltar(sumir.el); sumir = null; } };
@@ -4427,15 +4557,19 @@ function ligarGraficos() {
     if (!s || e.pointerId !== s.id) return;
     const { el, ativo, t, x, y } = s;
     clearTimeout(t);
+    view.style.overflowY = '';
+    if (e.type === 'pointercancel') { s = null; soltar(el); return; }
+    const rolou = !ativo && Math.abs(e.clientY - y) > 8;
+    if (!ativo && !rolou) ler(el, x);
     s = null;
-    if (e.type === 'pointercancel') { soltar(el); return; }
-    if (!ativo) { if (Math.abs(e.clientY - y) > 8) return; ler(el, x); }
+    if (rolou) return;
     sumir = { el, t: setTimeout(() => { soltar(el); sumir = null; }, ativo ? 250 : 1600) };   // um toque deixa a leitura por um instante
   };
   document.addEventListener('pointerup', fim);
   document.addEventListener('pointercancel', fim);
   raiz.addEventListener('pointerleave', () => { if (!s) fimAgora(); });
-  raiz.addEventListener('touchmove', (e) => { if (s && s.ativo) e.preventDefault(); }, { passive: false });
+  raiz.addEventListener('touchmove', (e) => { if (s && s.ativo && !TOQUE_IOS) e.preventDefault(); }, { passive: false });
+  if (TOQUE_IOS) ligarToqueIOS(raiz);
   raiz.addEventListener('keydown', (e) => {
     const el = e.target.closest && e.target.closest('.graf-plot');
     const passo = { ArrowLeft: -1, ArrowDown: -1, ArrowRight: 1, ArrowUp: 1, PageDown: -7, PageUp: 7, Home: -Infinity, End: Infinity }[e.key];
@@ -4705,7 +4839,7 @@ function medidasEvolucaoHTML() {
     if (!vals.length) return '';
     graficos.set('spark-' + chave, { vals, sem, casas: 'd1' });
     return `<div class="linha-spark${gord ? ' gord' : ''}" data-spark="spark-${chave}"><span class="nome">${nome}</span>${sparkHTML(vals, cls)}
-      <span class="v num">${fmt.d1(vals[vals.length - 1])}</span><span class="d num">${sinal(vals[vals.length - 1] - vals[0], fmt.d1, 0.04)}</span></div>`;
+      <span class="v num">${fmt.d1(vals[vals.length - 1])}</span><span class="d num">${sinal(vals[vals.length - 1] - vals[0], fmt.d1, 0.04)}</span>${toqueHTML()}</div>`;
   };
   const musculo = [['Braço', 'braco'], ['Ombros', 'ombros'], ['Peitoral', 'peitoral'], ['Coxa', 'coxa'], ['Glúteos', 'gluteos'], ['Panturrilha', 'panturrilha']]
     .map(([n, k]) => linha(n, k, 'spark-musculo', false)).join('');
@@ -5736,7 +5870,7 @@ function planoEmAndamentoHTML(d) {
   const avisa = cache.settings.remind_meals !== false && pushLigado();
   const refs = refeicoesNaDieta(d).map((m) => {
     const itens = itensDietaValores(d, m.id);
-    return `<button type="button" class="linha-item alta" data-acao="editar" data-ed="refeicao" data-id="${m.id}" aria-label="${esc(m.name)}, ${m.default_time || 'sem horário'}. Toque para mudar o nome ou o horário.">
+    return `<button type="button" class="linha-item alta" data-acao="plano-refeicao" data-id="${d.id}" data-meal="${m.id}" aria-label="${esc(m.name)}, ${m.default_time || 'sem horário'}. Toque para editar os alimentos.">
       <span class="pr-hora num">${m.default_time || '—'}</span>
       <span class="li-texto"><span class="li-titulo">${esc(m.name)}</span><span class="li-sub reticencias">${itens.length ? esc(itens.map((e) => nomeCurto(e.food_name)).join(', ')) : 'Sem alimentos'}</span></span>
       <span class="li-valor num">${fmt.int(R.somarItens(itens).kcal)}</span>${ic(P.avancar, 16, 2.2, ' class="chevron"')}</button>`;
@@ -5818,6 +5952,7 @@ function renderDieta() {
       <div class="dr-acoes">
         <button type="button" class="dr-add press" data-acao="dieta-add" data-meal="${m.id}">${ic(P.mais, 16, 2.4)}${itens.length ? 'Alimento' : 'Adicionar alimentos'}</button>
         ${copiar}
+        ${itens.length ? `<button type="button" class="apagar-todos press" data-acao="dieta-esvaziar" data-meal="${m.id}" aria-label="Apagar todos os alimentos: ${esc(m.name)}">Apagar todos</button>` : ''}
         <button type="button" class="dr-tirar-ref press" data-acao="dieta-ref-tirar" data-meal="${m.id}" aria-label="Tirar ${esc(m.name)} deste plano">Tirar do plano</button></div>
     </section>`;
   }).join('');
@@ -6163,7 +6298,7 @@ function estadoDoHash(hash) {
  * novo = navegação nova (rascunhos recomeçam); no voltar/avançar o rascunho é mantido.
  */
 function aplicarParams(s, novo = false) {
-  if (s.tela === 'refeicao') { estado.refeicao = { mealId: s.mealId, data: s.data }; estado.editandoItens = false; estado.ajustandoPlano = false; }
+  if (s.tela === 'refeicao') { estado.refeicao = { mealId: s.mealId, data: s.data }; }
   if (s.tela === 'alimento' && (novo || !estado.alimento || estado.alimento.id !== (s.id || null))) estado.alimento = rascunhoAlimento(s.id, s.nome || '', s.voltarAdd || null, s.prefill || null);
   if (s.tela === 'metas' && (novo || !estado.metas)) {
     // Sem dieta escolhida, edita as metas da dieta de hoje (se houver).
@@ -6676,12 +6811,12 @@ const ACOES = {
     const a = estado.add;
     const id = a && a.editId;
     fecharSheet();
-    if (id && a.dietaId) tirarDaDieta(a.dietaId, a.mealId, id);
+    if (id && a.dietaId) tirarDaDieta(a.dietaId, a.mealId, id, a.dia);
     else if (id) apagarItem(id);
   },
   'dieta-tirar': (el) => {
     const a = estado.add;
-    tirarDaDieta(a.dietaId, a.mealId, el.dataset.id);
+    tirarDaDieta(a.dietaId, a.mealId, el.dataset.id, a.dia);
     renderAddLista();
   },
   'add-da-dieta': (el) => {
@@ -6695,7 +6830,7 @@ const ACOES = {
   'add-novo': () => {
     const a = estado.add;
     const nome = a.busca.trim();
-    trocarSheetPorTela('alimento', { id: null, nome, voltarAdd: { mealId: a.mealId, data: a.data, dietaId: a.dietaId } });
+    trocarSheetPorTela('alimento', { id: null, nome, voltarAdd: { mealId: a.mealId, data: a.data, dietaId: a.dietaId, dia: a.dia } });
   },
   'ver-alimentos': () => trocarSheetPorTela('alimentos', {}),
   'add-taco': (el) => {
@@ -6725,7 +6860,7 @@ const ACOES = {
   'dieta-duplicar': () => {
     const d = dietaPorId(estado.dieta.id);
     if (!d) return;
-    const meals = (d.meals || []).map((m) => ({ ...m, items: (m.items || []).map((it) => ({ ...it, id: novoId() })) }));
+    const meals = (d.meals || []).map((m) => ({ meal_type_id: m.meal_type_id, items: (m.items || []).map((it) => ({ ...it, id: novoId() })) }));
     const { updated_at, ...resto } = d;
     const copia = salvarDieta({ ...resto, id: novoId(), name: `${d.name} (cópia)`.slice(0, 40), active: false, started_on: null, ends_on: null, closed_at: null, meals, sort: cache.diets.length }, {});
     aposVoltar = () => { if (estado.tela === 'dieta') { history.replaceState({ tela: 'dieta', id: copia.id }, '', hashDe({ tela: 'dieta', id: copia.id })); estado.dieta = { id: copia.id }; renderDieta(); } };
@@ -6742,6 +6877,21 @@ const ACOES = {
   'menu-nova-dieta': () => { fecharSeletorDieta({ focar: false }); novaDieta(); },
   'dieta-escolher': (el) => { fecharSeletorDieta({ focar: false }); irPara('dieta', { id: el.dataset.id }); },
   'dieta-macros': () => irPara('metas', { dietaId: estado.dieta.id }),
+  'dieta-esvaziar': (el) => {
+    const { meal } = el.dataset;
+    const desfazer = trocarItensDoPlano({ dietaId: estado.dieta.id, mealId: meal }, () => []);
+    vibrar(10);
+    renderDieta();
+    aviso(`${nomeRefeicao(meal)} sem alimentos no plano`, { acao: 'Desfazer', fn: () => { desfazer(); renderTelaAtual(); } });
+  },
+  'plano-refeicao': (el) => {
+    const { id, meal } = el.dataset;
+    irPara('dieta', { id });
+    // Já na refeição tocada, logo abaixo da barra do topo.
+    const alvo = document.getElementById('dr-' + meal);
+    const view = alvo && alvo.closest('.view');
+    if (view) view.scrollTop += alvo.closest('.dieta-ref').getBoundingClientRect().top - view.getBoundingClientRect().top - 76;
+  },
   'dieta-ref-tirar': (el) => {
     const d = dietaPorId(estado.dieta.id);
     if (!d) return;
@@ -6768,7 +6918,14 @@ const ACOES = {
   'dieta-copiar': (el) => { const d = dietaPorId(estado.dieta.id); if (d) copiarParaDieta(d, el.dataset.data, el.dataset.meal); },
   'dieta-copiar-dia': (el) => { const d = dietaPorId(estado.dieta.id); if (d) copiarParaDieta(d, el.dataset.data); },
 
-  'refeicao-editar': () => { estado.editandoItens = !estado.editandoItens; estado.ajustandoPlano = false; renderRefeicao(); },
+  'refeicao-esvaziar': () => { const { data, mealId } = estado.refeicao; apagarRefeicao(data, mealId); renderRefeicao(); },
+  'refeicao-plano': () => usarPlanoNoDia(estado.refeicao.data, estado.refeicao.mealId),
+  'menu-usar-plano': (el) => { const { meal, data } = el.dataset; fecharSheet(); usarPlanoNoDia(data, meal); },
+  'previsto-add': (el) => {
+    const { data } = estado.refeicao;
+    const plano = planoDaRefeicao(data, el.dataset.meal);
+    if (plano) abrirAddDieta({ dietaId: plano.dieta.id, mealId: el.dataset.meal, dia: data });
+  },
   'item-editar': (el) => { if (Date.now() - ultimoArraste < 350) return; abrirEditarItem(el.dataset.id); },
   'plano-confirmar': (el) => {
     const { meal, data } = el.dataset;
@@ -6782,15 +6939,6 @@ const ACOES = {
     aviso(`${nomeRefeicao(meal)} · ${fmt.int(t.kcal)} kcal registradas`, {
       acao: 'Desfazer', fn: () => { estado.desconfirmou = meal; desfazerConfirmacao(novas); },
     });
-  },
-  'plano-ajustar': (el) => {
-    const { meal, data } = el.dataset;
-    const novas = confirmarPlano(data, meal);
-    if (!novas.length) return;
-    vibrar(10);
-    estado.editandoItens = true; estado.ajustandoPlano = true;
-    renderRefeicao();
-    aviso(`${nomeRefeicao(meal)} · como na dieta`, { acao: 'Desfazer', fn: () => { estado.editandoItens = false; estado.ajustandoPlano = false; desfazerConfirmacao(novas); } });
   },
   'item-apagar': (el) => apagarItem(el.dataset.id),
 
